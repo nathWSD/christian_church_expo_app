@@ -1,0 +1,907 @@
+import SecureImage from "@/src/components/SecureImage";
+import { MaterialCommunityIcons } from "@expo/vector-icons";
+import * as ImagePicker from "expo-image-picker";
+import { useRouter } from "expo-router";
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Alert,
+  Image,
+  Platform,
+  RefreshControl,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from "react-native";
+import {
+  ActivityIndicator,
+  Avatar,
+  Button,
+  Dialog,
+  IconButton,
+  List,
+  Portal,
+  RadioButton,
+  Surface,
+  Text,
+  TextInput,
+  useTheme,
+} from "react-native-paper";
+
+import { SafeAreaView } from "react-native-safe-area-context";
+import { useAuth } from "../src/context/AuthContext";
+import { db, supabase } from "../src/data_base/supabaseClient";
+import { useTranslation } from "../src/hooks/useTranslation";
+
+type IconName = keyof typeof MaterialCommunityIcons.glyphMap;
+
+type Project = {
+  id: string;
+  title: string;
+  subtitle: string;
+  icon: IconName;
+  color: string;
+  type: "chat" | "course" | "static";
+  domain_slug: string;
+  is_protected: boolean;
+  logo_url?: string;
+};
+
+export default function HomeScreen() {
+  const { width } = useWindowDimensions();
+  const isDesktop = width > 1024; // PC Breakpoint
+  const isTablet = width <= 1024 && width > 768;
+
+  const theme = useTheme();
+  const router = useRouter();
+  const { user, signOut, refreshUserProfile } = useAuth();
+  const { t } = useTranslation();
+
+  const cardWidth = isDesktop ? "23.5%" : isTablet ? "31.5%" : "47.5%";
+  const gridGap = isDesktop ? 20 : 12;
+
+  // --- DATA STATE ---
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false); // <--- For Pull-to-Refresh
+
+  // --- CREATE STATE ---
+  const [createDialogVisible, setCreateDialogVisible] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newSubtitle, setNewSubtitle] = useState("");
+  const [newType, setNewType] = useState<"chat" | "course">("chat");
+  const [newIcon, setNewIcon] = useState<string>("star");
+  const [newColor, setNewColor] = useState<string>("#1976D2");
+  const [newLogoUri, setNewLogoUri] = useState<string | null>(null);
+  const [isProcessing, setIsProcessing] = useState(false); // Shared loading state for create/edit
+
+  // --- EDIT STATE ---
+  const [menuVisible, setMenuVisible] = useState(false);
+  const [selectedProject, setSelectedProject] = useState<Project | null>(null);
+  const [editDialogVisible, setEditDialogVisible] = useState(false);
+  const [editTitle, setEditTitle] = useState("");
+  const [editLogoUri, setEditLogoUri] = useState<string | null>(null); // New image selected for edit
+
+  // --- QUICK ACTIONS STATE ---
+  const [meetingSelectorVisible, setMeetingSelectorVisible] = useState(false);
+  const [uploadSelectorVisible, setUploadSelectorVisible] = useState(false);
+
+  const NavButton = ({ icon, label, onPress, color }: any) => (
+    <TouchableOpacity onPress={onPress} style={styles.navBtn}>
+      <MaterialCommunityIcons name={icon} size={22} color={color || "#666"} />
+      <Text
+        variant="labelSmall"
+        style={{ color: color || "#666", marginTop: 2 }}
+      >
+        {label}
+      </Text>
+    </TouchableOpacity>
+  );
+
+  // --- LOAD DATA ---
+  const loadProjects = async () => {
+    const data = await db.getAllProjects();
+    const formatted = data.map((p: any) => ({
+      ...p,
+      icon: p.icon as IconName,
+    }));
+    setProjects(formatted);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    loadProjects();
+    const sub = supabase
+      .channel("projects_list")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "projects" },
+        () => loadProjects(),
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(sub);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (user) {
+      loadProjects();
+    }
+  }, [user]);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await refreshUserProfile(); // Check for profile updates
+    await loadProjects(); // Check for project updates
+    setRefreshing(false);
+  }, []);
+
+  // --- IMAGE PICKERS ---
+  const pickCreateLogo = async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      quality: 0.5,
+    });
+    if (!result.canceled) setNewLogoUri(result.assets[0].uri);
+  };
+
+  const pickEditLogo = async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      quality: 0.5,
+    });
+    if (!result.canceled) setEditLogoUri(result.assets[0].uri);
+  };
+
+  // --- ACTIONS ---
+
+  // 1. CREATE PROJECT
+  const handleCreateProject = async () => {
+    if (!newTitle.trim()) {
+      Alert.alert("Title required");
+      return;
+    }
+    setIsProcessing(true);
+
+    const slug =
+      newTitle.toLowerCase().replace(/[^a-z0-9]/g, "_") +
+      "_" +
+      Math.floor(Math.random() * 1000);
+
+    // Upload Logo if present
+    let finalLogoUrl = null;
+    if (newLogoUri) {
+      finalLogoUrl = await db.uploadProjectLogo(newLogoUri, slug);
+    }
+
+    const success = await db.createProject(
+      newTitle,
+      newSubtitle || (newType === "chat" ? "Chat Group" : "Course Material"),
+      newType,
+      slug,
+      newIcon,
+      newColor,
+      finalLogoUrl,
+    );
+
+    setIsProcessing(false);
+    if (success) {
+      setCreateDialogVisible(false);
+      // Reset
+      setNewTitle("");
+      setNewSubtitle("");
+      setNewLogoUri(null);
+      loadProjects();
+    } else {
+      Alert.alert("Error", "Failed to create project");
+    }
+  };
+
+  // 2. UPDATE PROJECT (Rename + Logo Change)
+  const handleUpdateProject = async () => {
+    if (!selectedProject || !editTitle.trim()) return;
+    setIsProcessing(true);
+
+    const updates: any = { title: editTitle };
+
+    // If user picked a new logo, upload it AND delete the old one
+    if (editLogoUri) {
+      const newUrl = await db.uploadProjectLogo(
+        editLogoUri,
+        selectedProject.domain_slug,
+        selectedProject.logo_url,
+      );
+      if (newUrl) {
+        updates.logo_url = newUrl;
+      } else {
+        Alert.alert("Error", "Failed to upload new logo");
+        setIsProcessing(false);
+        return;
+      }
+    }
+
+    const success = await db.updateProject(selectedProject.id, updates);
+    setIsProcessing(false);
+
+    if (success) {
+      setEditDialogVisible(false);
+      setMenuVisible(false);
+      setEditLogoUri(null);
+      loadProjects();
+    } else {
+      Alert.alert("Error", "Failed to update project");
+    }
+  };
+
+  const handleDelete = async () => {
+    if (selectedProject && !selectedProject.is_protected) {
+      await db.deleteProject(selectedProject.id);
+      setMenuVisible(false);
+      loadProjects();
+    }
+  };
+
+  // 3. NAVIGATION
+  const handleCardPress = (project: Project) => {
+    if (project.type === "static") {
+      const staticRoutes: Record<string, string> = {
+        bible: "/screens/BibleScreen",
+        account: "/screens/AccountScreen",
+        admin_panel: "/screens/UserManagementScreen",
+        youtube_feed: "/screens/YouTubeChannelSelectScreen",
+      };
+      if (staticRoutes[project.domain_slug])
+        router.push(staticRoutes[project.domain_slug] as any);
+    } else if (project.type === "chat") {
+      router.push({
+        pathname: "/screens/DynamicChat",
+        params: { domain: project.domain_slug, title: project.title },
+      });
+    } else if (project.type === "course") {
+      router.push({
+        pathname: "/screens/DynamicCourse",
+        params: { domain: project.domain_slug, title: project.title },
+      });
+    }
+  };
+
+  const onLongPressCard = (project: Project) => {
+    if (user?.role !== "admin") return;
+    setSelectedProject(project);
+    setMenuVisible(true);
+  };
+
+  // --- CARD COMPONENT ---
+  const ProjectCard = ({ project }: { project: Project }) => {
+    //TODO fetch logos eagerly to prevent this refresh effect everytime if possible look for other solutions maybe cache
+    const [isHovered, setIsHovered] = useState(false);
+    const isWeb = Platform.OS === "web";
+
+    const hasAccess =
+      user?.role === "admin" ||
+      !user?.domains ||
+      user?.domains.includes(project.domain_slug) ||
+      project.is_protected;
+
+    if (!hasAccess) return null;
+
+    let imagePath = project.logo_url;
+    if (project.domain_slug === "account" && user?.avatar_url) {
+      imagePath = user.avatar_url;
+    }
+
+    return (
+      <TouchableOpacity
+        style={[
+          styles.card,
+          { backgroundColor: project.color },
+          // Apply hover darkening only on Web
+          isWeb &&
+            isHovered && {
+              filter: "brightness(0.85)",
+              transform: [{ scale: 1.02 }],
+            },
+        ]}
+        onPress={() => handleCardPress(project)}
+        onLongPress={() => onLongPressCard(project)}
+        activeOpacity={0.8}
+        // Web Hover Events
+        {...(isWeb
+          ? {
+              onMouseEnter: () => setIsHovered(true),
+              onMouseLeave: () => setIsHovered(false),
+            }
+          : {})}
+      >
+        <View style={styles.cardContent}>
+          {imagePath ? (
+            <SecureImage path={imagePath} style={styles.cardLogo} />
+          ) : (
+            <MaterialCommunityIcons
+              name={project.icon}
+              size={48}
+              color="white"
+            />
+          )}
+          <Text
+            variant="titleMedium"
+            style={styles.cardTitle}
+            numberOfLines={1}
+          >
+            {project.title}
+          </Text>
+        </View>
+      </TouchableOpacity>
+    );
+  };
+
+  if (!user) return null;
+
+  return (
+    <View style={styles.fullBleedContainer}>
+      <SafeAreaView style={{ flex: 1 }}>
+        <StatusBar
+          barStyle="light-content"
+          backgroundColor={theme.colors.primary}
+        />
+
+        {/* 1. CURVED HEADER */}
+        <View
+          style={[
+            styles.headerContainer,
+            { backgroundColor: theme.colors.primary },
+          ]}
+        >
+          <View style={styles.headerTopRow}>
+            <View>
+              <Text variant="headlineMedium" style={styles.welcomeText}>
+                {t("index_hi")}
+              </Text>
+              <Text variant="titleLarge" style={styles.userNameText}>
+                {user.full_name}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => router.push("/screens/AccountScreen")}
+            >
+              {user.avatar_url ? (
+                <SecureImage
+                  path={user.avatar_url}
+                  style={[
+                    styles.headerAvatar,
+                    { width: 60, height: 60, borderRadius: 30 },
+                  ]}
+                />
+              ) : (
+                <Avatar.Text
+                  size={60}
+                  label={user.full_name?.substring(0, 2).toUpperCase()}
+                  style={styles.headerAvatar}
+                />
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+          }
+        >
+          <Text variant="titleMedium" style={styles.sectionTitle}>
+            {t("index_select_project")}
+          </Text>
+
+          <View style={[styles.grid, { gap: gridGap }]}>
+            {loading ? (
+              <ActivityIndicator style={{ flex: 1, marginTop: 40 }} />
+            ) : (
+              projects.map((p) => (
+                <View key={p.id} style={{ width: cardWidth }}>
+                  <ProjectCard project={p} />
+                </View>
+              ))
+            )}
+
+            {/* ADD BUTTON */}
+            {!loading && user.role === "admin" && (
+              <View style={{ width: cardWidth }}>
+                <TouchableOpacity
+                  style={[styles.card, styles.addCard]}
+                  onPress={() => setCreateDialogVisible(true)}
+                >
+                  <MaterialCommunityIcons name="plus" size={40} color="#aaa" />
+                  <Text style={{ color: "#aaa", fontWeight: "bold" }}>
+                    {t("panel_add_card")}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+
+          {/* QUICK ACTIONS */}
+          {!loading && user.role === "admin" && (
+            <View
+              style={[
+                styles.adminWrapper,
+                isDesktop && {
+                  maxWidth: 800,
+                  alignSelf: "center",
+                  width: "100%",
+                },
+              ]}
+            >
+              <Text
+                variant="titleMedium"
+                style={{ fontWeight: "bold", marginBottom: 10, marginLeft: 4 }}
+              >
+                {t("index_quick_actions")}
+              </Text>
+              <Surface style={styles.adminPanel} elevation={1}>
+                <List.Item
+                  title={t("meeting_dialog_create_title")}
+                  left={(props) => (
+                    <List.Icon
+                      {...props}
+                      icon="calendar-plus"
+                      color={theme.colors.primary}
+                    />
+                  )}
+                  onPress={() => setMeetingSelectorVisible(true)}
+                />
+                <View style={{ height: 1, backgroundColor: "#e0e0e0" }} />
+                <List.Item
+                  title={t("upload_course")}
+                  left={(props) => (
+                    <List.Icon
+                      {...props}
+                      icon="upload"
+                      color={theme.colors.primary}
+                    />
+                  )}
+                  onPress={() => setUploadSelectorVisible(true)}
+                />
+              </Surface>
+            </View>
+          )}
+        </ScrollView>
+
+        {/* 2. BOTTOM NAVIGATION BAR */}
+        <Surface
+          style={[styles.bottomNav, { width: isDesktop ? 500 : "90%" }]}
+          elevation={4}
+        >
+          <IconButton
+            icon="account-outline"
+            size={28}
+            onPress={() => router.push("/screens/AccountScreen")}
+          />
+          <IconButton
+            icon="home"
+            size={32}
+            iconColor={theme.colors.primary}
+            onPress={() => {}}
+          />
+          <IconButton
+            icon="logout"
+            size={28}
+            iconColor={theme.colors.error}
+            onPress={signOut}
+          />
+        </Surface>
+
+        {/* --- MENU DIALOG (Long Press) --- */}
+        <Portal>
+          <Dialog
+            visible={menuVisible}
+            onDismiss={() => setMenuVisible(false)}
+            style={styles.responsiveDialog}
+          >
+            <Dialog.Title>
+              {t("panel_manage_card")}: {selectedProject?.title}
+            </Dialog.Title>
+            <Dialog.Content>
+              <List.Item
+                title={t("panel_edit_details")} // Combined Rename + Logo
+                left={(p) => <List.Icon {...p} icon="pencil" />}
+                onPress={() => {
+                  setEditTitle(selectedProject?.title || "");
+                  setEditLogoUri(null); // Reset pending image
+                  setEditDialogVisible(true);
+                }}
+              />
+              {!selectedProject?.is_protected && (
+                <List.Item
+                  title={t("delete")}
+                  titleStyle={{ color: "red" }}
+                  left={(p) => <List.Icon {...p} icon="delete" color="red" />}
+                  onPress={handleDelete}
+                />
+              )}
+            </Dialog.Content>
+          </Dialog>
+        </Portal>
+
+        {/* --- EDIT DIALOG (Title + Logo) --- */}
+        <Portal>
+          <Dialog
+            visible={editDialogVisible}
+            onDismiss={() => setEditDialogVisible(false)}
+            style={styles.responsiveDialog}
+          >
+            <Dialog.Title>{t("panel_edit_card")}</Dialog.Title>
+            <Dialog.ScrollArea>
+              <ScrollView contentContainerStyle={{ paddingVertical: 10 }}>
+                <TextInput
+                  label="Title"
+                  value={editTitle}
+                  onChangeText={setEditTitle}
+                  mode="outlined"
+                />
+
+                <Text style={{ fontWeight: "bold", marginTop: 15 }}>Logo</Text>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 15,
+                    marginTop: 5,
+                  }}
+                >
+                  {/* Show Current or New */}
+                  <Image
+                    source={{
+                      uri:
+                        editLogoUri ||
+                        selectedProject?.logo_url ||
+                        "https://via.placeholder.com/50",
+                    }}
+                    style={{
+                      width: 60,
+                      height: 60,
+                      borderRadius: 8,
+                      backgroundColor: "#eee",
+                    }}
+                  />
+                  <Button mode="outlined" onPress={pickEditLogo}>
+                    {t("panel_change_image")}
+                  </Button>
+                </View>
+              </ScrollView>
+            </Dialog.ScrollArea>
+            <Dialog.Actions>
+              <Button
+                onPress={() => setEditDialogVisible(false)}
+                disabled={isProcessing}
+              >
+                {t("cancel")}
+              </Button>
+              <Button
+                onPress={handleUpdateProject}
+                loading={isProcessing}
+                disabled={isProcessing}
+              >
+                {t("save")}
+              </Button>
+            </Dialog.Actions>
+          </Dialog>
+        </Portal>
+
+        {/* --- CREATE DIALOG --- */}
+        <Portal>
+          <Dialog
+            visible={createDialogVisible}
+            onDismiss={() => setCreateDialogVisible(false)}
+            style={styles.responsiveDialog}
+          >
+            <Dialog.Title>{t("create_card_title")}</Dialog.Title>
+            <Dialog.ScrollArea>
+              <ScrollView contentContainerStyle={{ paddingVertical: 10 }}>
+                <TextInput
+                  label={t("create_card_field_title")}
+                  value={newTitle}
+                  onChangeText={setNewTitle}
+                  mode="outlined"
+                  style={{ marginBottom: 10 }}
+                />
+                <TextInput
+                  label={t("create_card_field_subtitle")}
+                  value={newSubtitle}
+                  onChangeText={setNewSubtitle}
+                  mode="outlined"
+                  style={{ marginBottom: 10 }}
+                />
+
+                <Text style={{ fontWeight: "bold", marginTop: 10 }}>
+                  {t("panel_logo_option")}
+                </Text>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 10,
+                    marginTop: 5,
+                  }}
+                >
+                  {newLogoUri && (
+                    <Image
+                      source={{ uri: newLogoUri }}
+                      style={{ width: 50, height: 50, borderRadius: 5 }}
+                    />
+                  )}
+                  <Button mode="outlined" onPress={pickCreateLogo} icon="image">
+                    {t("panel_image_pick")}
+                  </Button>
+                </View>
+
+                <Text style={{ fontWeight: "bold", marginTop: 10 }}>
+                  {t("create_card_appearance")}
+                </Text>
+                <RadioButton.Group
+                  onValueChange={(val) => setNewType(val as any)}
+                  value={newType}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center" }}>
+                    <RadioButton value="chat" />
+                    <Text>{t("create_card_type_chat")}</Text>
+                  </View>
+                  <View style={{ flexDirection: "row", alignItems: "center" }}>
+                    <RadioButton value="course" />
+                    <Text>{t("create_card_type_course")}</Text>
+                  </View>
+                </RadioButton.Group>
+
+                <Text style={{ fontWeight: "bold", marginTop: 10 }}>
+                  {t("color_theme")}
+                </Text>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    gap: 10,
+                    flexWrap: "wrap",
+                    marginTop: 5,
+                  }}
+                >
+                  {["#1976D2", "#388E3C", "#D84315", "#673AB7", "#E91E63"].map(
+                    (c) => (
+                      <TouchableOpacity
+                        key={c}
+                        style={{
+                          width: 30,
+                          height: 30,
+                          borderRadius: 15,
+                          backgroundColor: c,
+                          borderWidth: newColor === c ? 2 : 0,
+                          borderColor: "black",
+                        }}
+                        onPress={() => setNewColor(c)}
+                      />
+                    ),
+                  )}
+                </View>
+                <TextInput
+                  label="Fallback Icon (MCI)"
+                  value={newIcon}
+                  onChangeText={setNewIcon}
+                  mode="outlined"
+                  style={{ marginTop: 10 }}
+                  placeholder="e.g. star"
+                />
+              </ScrollView>
+            </Dialog.ScrollArea>
+            <Dialog.Actions>
+              <Button
+                onPress={() => setCreateDialogVisible(false)}
+                disabled={isProcessing}
+              >
+                {t("create_card_cancel")}
+              </Button>
+              <Button
+                onPress={handleCreateProject}
+                loading={isProcessing}
+                disabled={isProcessing}
+              >
+                {t("create_card_create")}
+              </Button>
+            </Dialog.Actions>
+          </Dialog>
+        </Portal>
+
+        {/* --- OTHER DIALOGS (Selectors) --- */}
+        <Portal>
+          <Dialog
+            visible={meetingSelectorVisible}
+            onDismiss={() => setMeetingSelectorVisible(false)}
+            style={styles.responsiveDialog}
+          >
+            <Dialog.ScrollArea>
+              <ScrollView>
+                {projects
+                  .filter((p) => !p.is_protected)
+                  .map((p) => (
+                    <List.Item
+                      key={p.id}
+                      title={p.title}
+                      onPress={() => {
+                        setMeetingSelectorVisible(false);
+                        router.push({
+                          pathname: "/screens/MeetingSchedulerScreen",
+                          params: { domain: p.domain_slug },
+                        });
+                      }}
+                    />
+                  ))}
+              </ScrollView>
+            </Dialog.ScrollArea>
+          </Dialog>
+        </Portal>
+        <Portal>
+          <Dialog
+            visible={uploadSelectorVisible}
+            onDismiss={() => setUploadSelectorVisible(false)}
+            style={styles.responsiveDialog} // Added this prop
+          >
+            <Dialog.ScrollArea>
+              <ScrollView>
+                {projects
+                  .filter((p) => p.type === "course")
+                  .map((p) => (
+                    <List.Item
+                      key={p.id}
+                      title={p.title}
+                      onPress={() => {
+                        setUploadSelectorVisible(false);
+                        router.push({
+                          pathname: "/screens/DynamicCourse",
+                          params: { domain: p.domain_slug, title: p.title },
+                        });
+                      }}
+                    />
+                  ))}
+              </ScrollView>
+            </Dialog.ScrollArea>
+          </Dialog>
+        </Portal>
+      </SafeAreaView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  welcomeText: { color: "rgba(255,255,255,0.8)", fontWeight: "300" },
+  userNameText: { color: "white", fontWeight: "bold", marginTop: -5 },
+  headerAvatar: { borderWidth: 2, borderColor: "white" },
+
+  sectionTitle: {
+    marginBottom: 15,
+    color: "#666",
+    fontWeight: "600",
+    marginLeft: 5,
+  },
+
+  cardContent: { alignItems: "center", padding: 10 },
+  cardLogo: { width: 50, height: 50, borderRadius: 12, marginBottom: 10 },
+  cardTitle: { color: "white", fontWeight: "bold", textAlign: "center" },
+
+  // Root wrapper for Web to background-fill and center content
+  outerContainer: {
+    flex: 1,
+    backgroundColor: "#f0f2f5", // Light gray background for the "outside" of the app on web
+    alignItems: "center",
+  },
+  mainContainer: {
+    flex: 1,
+    backgroundColor: "#f8f9fa",
+    width: "100%",
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 10,
+    elevation: 5,
+  },
+
+  headerContainer: {
+    paddingHorizontal: 25,
+    paddingTop: 20,
+    paddingBottom: 40,
+    borderBottomLeftRadius: 35,
+    borderBottomRightRadius: 35,
+  },
+  headerTopRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  scrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 120, // Space for bottom nav
+  },
+
+  bottomNav: {
+    position: "absolute",
+    bottom: 25,
+    height: 75,
+    backgroundColor: "white",
+    borderRadius: 38,
+    flexDirection: "row",
+    justifyContent: "space-around",
+    alignItems: "center",
+    alignSelf: "center",
+    paddingHorizontal: 20,
+  },
+
+  adminSection: {
+    marginTop: 24,
+    paddingBottom: 20,
+  },
+  adminTitle: {
+    fontWeight: "bold",
+    marginBottom: 10,
+    marginLeft: 4,
+  },
+  adminPanel: {
+    borderRadius: 16,
+    overflow: "hidden",
+    backgroundColor: "#fff",
+  },
+  adminWrapper: { marginTop: 30 },
+
+  fullBleedContainer: {
+    flex: 1,
+    backgroundColor: "#f4f7f9",
+  },
+  navBtn: {
+    alignItems: "center",
+    justifyContent: "center",
+    minWidth: 70,
+  },
+
+  grid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "flex-start", // Keeps everything on the left
+    paddingBottom: 20,
+    width: "100%",
+  },
+
+  card: {
+    height: 170, // Slightly taller
+    width: "100%",
+    borderRadius: 24,
+    justifyContent: "center",
+    alignItems: "center",
+    elevation: 4,
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 10,
+    // Smooth transition for hover on Web
+    transitionProperty: "all",
+    transitionDuration: "200ms",
+  } as any, // Cast as any because transition props are web-only
+
+  responsiveDialog: {
+    maxWidth: 550, // Lock the width on PC
+    width: "95%", // Allow mobile to be full width minus small margin
+    alignSelf: "center",
+    borderRadius: 28, // Modern rounded corners
+    backgroundColor: "#fff",
+    overflow: "hidden",
+  },
+
+  addCard: {
+    backgroundColor: "transparent",
+    borderWidth: 2,
+    borderColor: "#ccc",
+    borderStyle: "dashed",
+    elevation: 0,
+    // Also add hover effect to add card
+    transitionProperty: "all",
+    transitionDuration: "200ms",
+  } as any,
+});

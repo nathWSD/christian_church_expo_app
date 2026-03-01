@@ -1,0 +1,35 @@
+---#TODO add message timestamps in the message display and the color and text color should be different from white backgorund or made readable adding general timestamp format to all chat panels and settings for colors and themes
+---#TODO add chat panels for christian church and 365marathon panels where one can chat with other members of the church or 365marathon community depending on roles and domains
+#TODO when the bible panel is used and the icon to see the books and chapters is closed the the text panel visible doesnot restructure itself for better view adjust this 
+#TODO Show a popup dialog here telling the user login failed due to incorrect username or password and ask the user to try again
+#TODO add the possibility to reset password in case user forgets password on login panel
+#TODO in Bible panel add the possibility of admin users to add a particular bible or remove a particular bible 
+---#TODO in the Ecodis add the possibility of admin to add a new course with a new pop up panel where we can give in the name of this new course the admin can then click on an import button to import the course material for this new course be it pdf, audio, or video and can selcect 1 or several of these at once
+#TODO add possibility to import new bibles to the bible panel by admin users only
+#TODO allow admin users to edit existing bible details like name and description in the bible panel
+#TODO allow access by all users to several devices at once with same login details
+#TODO add the possibility to delete existing bibles from the bible panel by admin users only
+#TODO the waiting time after clicking buttons like login or signup or upload course material should have a loading spinner or progress bar to show that something is happening in the background and the user should wait instead of just waiting without any indication
+#TODO add possibility to edit existing course material details like name and description by admin users only in the ecodis panel be it video, audio or pdf adding or removing or eddting
+#TODO add timestamps too to all other message areas so that one can see the time 
+#TODO add the possibility to have user profiles with profile pictures and other details on the profile page section 
+#TODO add the possibility to send and audio message with the audio icon and also add the possibility to send an attachment to all chat panels be it ecodis, marathon or christian church panel  
+#TODO add the possibility of a notification sound and message when a new message is received in all of the chat panels
+#TODO add the possibility of takng audio messages either to send or recieve and play them 
+#TODO do some deployment to andriod base system and test on real andriod device(s) to see how it works with the fixtive database and users and courses and bibles and so on 
+#TODO try and see other possibilities of displaying pdfs and bibles text in the bible panel and ecodis panel for better readability and user experience in view of the next TODO
+#TODO add the possibility to have a search bar in the bible panel to search for particular verses or chapters or books
+#TODO add the access to real database with real users and real courses and real bibles and so on stored in the database (maybe for courses materials not the whole material but a link to where the material is stored like google drive or onedrive or dropbox or other cloud storage services to avoid large database size and costs)
+#TODO share app to some targeted users and get feedback on user experience and possible improvements
+#TODO add the possibility to have user settings panel where one can change some settings like notification sounds and themes and so on
+#TODO add the possibility to have dark mode and light mode themes for better user experience
+#TODO add the possible to delete an uploaded course material like video, audio or pdf from the ecodis panel by admin users
+#TODO add the possibility to edit sent messages in all chat panels for better user experience
+#TODO add a notification system to notify every user of an upload or a post in the Panels
+#TODO security layer needed through hashing of names, emails and Messages be it Audio Video or text 
+#TODO try Autorisation with Google authentificator
+#TODO add quick actions for the administrators having some possibility to do somethings quickly to completely add a new panel which is like the base chat such that when clicked the admin can create a new chat panel which will be like the others the admin needs to provide it with a name, storage name eg ecodis christian_church 
+#TODO add in bible panel a search input bar where one can search for words or verses and a result list appears and one can copy text or read result
+#TODO add a note area or zone where one can take notes of read verses and can reference them such that on clicking it leads there  
+#TODO the adjustment in the account page does not reflect on the authentication table of the user just in profile
+#TODO add the option for admin to generate some sort of invitation link such that every user who clicks on the link will be added to a group automatically
