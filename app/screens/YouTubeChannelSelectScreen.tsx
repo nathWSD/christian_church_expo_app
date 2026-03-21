@@ -1,3 +1,4 @@
+import { useSmartRouter } from "@/hooks/useSmartRouter";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import Constants from "expo-constants";
 import { useRouter } from "expo-router";
@@ -29,6 +30,7 @@ type ChannelInfo = {
 export default function YouTubeChannelSelectScreen() {
   const theme = useTheme();
   const router = useRouter();
+  const routerFallback = useSmartRouter();
   const { width } = useWindowDimensions();
   const [channelData, setChannelData] = useState<ChannelInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -72,7 +74,7 @@ export default function YouTubeChannelSelectScreen() {
   return (
     <View style={styles.outerContainer}>
       <Appbar.Header elevated style={{ backgroundColor: theme.colors.surface }}>
-        <Appbar.BackAction onPress={() => router.back()} />
+        <Appbar.BackAction onPress={() => routerFallback.smartBack()} />
         <Appbar.Content title={t("youtube_select_channel")} />
       </Appbar.Header>
 

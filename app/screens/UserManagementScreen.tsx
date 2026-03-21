@@ -2,7 +2,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import React, { useEffect, useState } from "react";
 import {
-  Alert,
+  Dimensions,
   FlatList,
   Platform,
   ScrollView,
@@ -26,8 +26,10 @@ import {
   useTheme,
 } from "react-native-paper";
 
+import { useSmartRouter } from "@/hooks/useSmartRouter";
 import SecureAvatar from "../../src/components/SecureAvatar";
 import SecureImage from "../../src/components/SecureImage";
+import { CustomAlert as Alert } from "../../src/components/ui/CustomAlert";
 import { db } from "../../src/data_base/supabaseClient";
 import { useTranslation } from "../../src/hooks/useTranslation";
 
@@ -41,24 +43,34 @@ type Project = {
   logo_url?: string | null;
 };
 
-// --- USER ROW COMPONENT WITH HOVER ---
+const isDesktop = Dimensions.get("window").width > 800;
+
+const dialogStyle = {
+  alignSelf: "center" as "center",
+  width: isDesktop ? 500 : Dimensions.get("window").width * 0.9,
+  maxHeight: Dimensions.get("window").height * 0.8,
+};
+
 const UserRow = ({
   item,
   onPress,
+  onDeleteRequest,
   t,
 }: {
   item: any;
   onPress: (u: any) => void;
+  onDeleteRequest: (u: any) => void;
   t: any;
 }) => {
   const [isHovered, setIsHovered] = useState(false);
   const isWeb = Platform.OS === "web";
+  const theme = useTheme();
 
   return (
     <Surface
       style={[
         styles.userRow,
-        isWeb && isHovered && { backgroundColor: "#f0f4f8" },
+        isWeb && isHovered && { backgroundColor: "#fff5f5" },
       ]}
       elevation={1}
       {...(isWeb
@@ -68,25 +80,25 @@ const UserRow = ({
           }
         : {})}
     >
-      <TouchableOpacity
-        onPress={() => onPress(item)}
-        style={styles.rowClickableArea}
-        activeOpacity={0.6}
-      >
-        <SecureAvatar
-          path={item.avatar_url}
-          size={48}
-          style={{ marginRight: 15 }}
-        />
-
-        <View style={{ flex: 1 }}>
-          <Text variant="titleMedium" style={{ fontWeight: "bold" }}>
-            {item.full_name}
-          </Text>
-          <Text variant="bodySmall" style={{ color: "gray" }}>
-            @{item.username}
-          </Text>
-        </View>
+      <View style={styles.rowClickableArea}>
+        <TouchableOpacity
+          onPress={() => onPress(item)}
+          style={{ flex: 1, flexDirection: "row", alignItems: "center" }}
+        >
+          <SecureAvatar
+            path={item.avatar_url}
+            size={48}
+            style={{ marginRight: 15 }}
+          />
+          <View style={{ flex: 1 }}>
+            <Text variant="titleMedium" style={{ fontWeight: "bold" }}>
+              {item.full_name}
+            </Text>
+            <Text variant="bodySmall" style={{ color: "gray" }}>
+              @{item.username}
+            </Text>
+          </View>
+        </TouchableOpacity>
 
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <View style={styles.accessBadge}>
@@ -96,18 +108,25 @@ const UserRow = ({
           </View>
           <IconButton
             icon="shield-key"
-            size={24}
+            size={20}
             mode="contained-tonal"
             onPress={() => onPress(item)}
           />
+          <IconButton
+            icon="trash-can-outline"
+            iconColor={theme.colors.error}
+            size={20}
+            onPress={() => onDeleteRequest(item)}
+          />
         </View>
-      </TouchableOpacity>
+      </View>
     </Surface>
   );
 };
 
 export default function UserManagementScreen() {
   const router = useRouter();
+  const routerFallback = useSmartRouter();
   const theme = useTheme();
   const { t } = useTranslation();
   const { width } = useWindowDimensions();
@@ -123,6 +142,8 @@ export default function UserManagementScreen() {
   const [editingUser, setEditingUser] = useState<any | null>(null);
   const [tempDomains, setTempDomains] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [userToDelete, setUserToDelete] = useState<any | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     fetchData();
@@ -183,10 +204,29 @@ export default function UserManagementScreen() {
     }
   };
 
+  const confirmAdminDelete = async () => {
+    if (!userToDelete) return;
+    setDeleting(true);
+
+    const success = await db.adminDeleteUser(userToDelete.user_id);
+
+    if (success) {
+      // Refresh list and close dialog
+      setUsers((prev) =>
+        prev.filter((u) => u.user_id !== userToDelete.user_id),
+      );
+      setUserToDelete(null);
+      // Optional: Toast/Snackbar for success
+    } else {
+      Alert.alert(t("error"), t("delete_user_error"));
+    }
+    setDeleting(false);
+  };
+
   return (
     <View style={styles.outerContainer}>
       <Appbar.Header elevated style={{ backgroundColor: theme.colors.surface }}>
-        <Appbar.BackAction onPress={() => router.back()} />
+        <Appbar.BackAction onPress={() => routerFallback.smartBack()} />
         <Appbar.Content title={t("search_user_title") || "User Management"} />
         <Appbar.Action icon="refresh" onPress={() => fetchData(searchQuery)} />
       </Appbar.Header>
@@ -215,7 +255,12 @@ export default function UserManagementScreen() {
             keyExtractor={(item) => item.user_id}
             contentContainerStyle={styles.listContent}
             renderItem={({ item }) => (
-              <UserRow item={item} onPress={openPermissionDialog} t={t} />
+              <UserRow
+                item={item}
+                onPress={openPermissionDialog}
+                onDeleteRequest={(u) => setUserToDelete(u)} // Trigger delete dialog
+                t={t}
+              />
             )}
           />
         )}
@@ -285,6 +330,42 @@ export default function UserManagementScreen() {
             <Button onPress={() => setEditingUser(null)}>{t("cancel")}</Button>
             <Button onPress={savePermissions} loading={saving} mode="contained">
               {t("save")}
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
+        <Dialog
+          visible={!!userToDelete}
+          onDismiss={() => !deleting && setUserToDelete(null)}
+          style={dialogStyle}
+        >
+          <Dialog.Icon icon="alert-octagon" color={theme.colors.error} />
+          <Dialog.Title style={{ textAlign: "center" }}>
+            {t("confirm_delete_title") || "Delete Account"}
+          </Dialog.Title>
+          <Dialog.Content>
+            <Text variant="bodyMedium" style={{ textAlign: "center" }}>
+              {t("confirm_delete_msg") ||
+                "Are you sure you want to permanently delete"}{" "}
+              <Text style={{ fontWeight: "bold" }}>
+                {userToDelete?.full_name}
+              </Text>
+              ?{"\n"}
+              {t("delete_warning_msg") ||
+                "This user will lose all access immediately."}
+            </Text>
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button onPress={() => setUserToDelete(null)} disabled={deleting}>
+              {t("cancel")}
+            </Button>
+            <Button
+              onPress={confirmAdminDelete}
+              loading={deleting}
+              mode="contained"
+              buttonColor={theme.colors.error}
+              textColor="white"
+            >
+              {t("delete")}
             </Button>
           </Dialog.Actions>
         </Dialog>

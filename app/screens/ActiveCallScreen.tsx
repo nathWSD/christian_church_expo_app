@@ -1,8 +1,23 @@
-import React from "react";
-// We import the Implementation. Expo will automatically choose
-// between .tsx and .web.tsx based on where the app is running.
+import { Stack, useNavigation } from "expo-router";
+import React, { useEffect } from "react";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import ActiveCallImplementation from "../../src/components/ActiveCallImplementation";
 
 export default function ActiveCallScreen() {
-  return <ActiveCallImplementation />;
+  const navigation = useNavigation();
+
+  useEffect(() => {
+    // Forcefully disable the header at the Native Navigation level
+    navigation.setOptions({ headerShown: false });
+  }, [navigation]);
+
+  return (
+    <>
+      {/* Fallback for Expo Router level */}
+      <Stack.Screen options={{ headerShown: false }} />
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <ActiveCallImplementation />
+      </GestureHandlerRootView>
+    </>
+  );
 }

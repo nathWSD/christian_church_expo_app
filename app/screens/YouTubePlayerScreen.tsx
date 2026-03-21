@@ -1,3 +1,4 @@
+import { useSmartRouter } from "@/hooks/useSmartRouter";
 import Constants from "expo-constants";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
@@ -38,6 +39,7 @@ type VideoItem = {
 export default function YouTubePlayerScreen() {
   const params = useLocalSearchParams();
   const router = useRouter();
+  const routerFallback = useSmartRouter();
   const theme = useTheme();
   const { t } = useTranslation();
 
@@ -154,7 +156,10 @@ export default function YouTubePlayerScreen() {
   return (
     <View style={styles.screenContainer}>
       <Appbar.Header style={styles.header}>
-        <Appbar.BackAction iconColor="white" onPress={() => router.back()} />
+        <Appbar.BackAction
+          iconColor="white"
+          onPress={() => routerFallback.smartBack()}
+        />
         <Appbar.Content
           title={t("youtube_now_playing")}
           titleStyle={styles.headerTitle}

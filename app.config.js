@@ -3,16 +3,21 @@ import "dotenv/config";
 export default {
   expo: {
     // create web deployment dist folder npx expo export --platform web
-    name: "Christian Church", // for deploment testing --> eas build --platform android --profile preview
+    name: "Christian Church", // for deploment testing --> eas build --platform android --profile preview // and web preview // npx expo export --platform web
     slug: "church_app_expo", // Make sure this matches your app.json slug --church_app_expo development --> eas build --platform android --profile development
     version: "1.0.0",
     orientation: "portrait",
 
     // 1. GLOBAL ICON
-    icon: "./assets/images/icon.png",
+    icon: "./assets/images/icon-web.png",
     scheme: "christianchurch",
     userInterfaceStyle: "automatic",
     newArchEnabled: true,
+
+    notification: {
+      icon: "./assets/images/notification-icon.png", // The silhouette version
+      color: "#FF4500", // This will be the color of the continents in the "expanded" notification view
+    },
 
     ios: {
       supportsTablet: true,
@@ -33,7 +38,7 @@ export default {
 
       // 2. ANDROID SPECIFIC ICON
       adaptiveIcon: {
-        foregroundImage: "./assets/images/icon.png",
+        foregroundImage: "./assets/images/icon-android.png",
         backgroundColor: "#FFFFFF",
       },
 
@@ -53,7 +58,7 @@ export default {
     web: {
       bundler: "metro",
       output: "export", //"export"
-      favicon: "./assets/images/icon.png",
+      favicon: "./assets/images/icon-web.png",
       fonts: [
         "./assets/fonts/MaterialCommunityIcons.ttf",
         "./assets/fonts/MaterialIcons.ttf",

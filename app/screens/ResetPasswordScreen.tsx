@@ -1,3 +1,4 @@
+import { useSmartRouter } from "@/hooks/useSmartRouter";
 import { useRouter } from "expo-router";
 import React, { useState } from "react";
 import {
@@ -6,7 +7,7 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  useWindowDimensions
+  useWindowDimensions,
 } from "react-native";
 import {
   Appbar,
@@ -38,6 +39,7 @@ if (Platform.OS === "web" && typeof document !== "undefined") {
 
 export default function ResetPasswordScreen() {
   const router = useRouter();
+  const routerFallback = useSmartRouter();
   const theme = useTheme();
   const { t } = useTranslation();
   const { width } = useWindowDimensions();
@@ -219,7 +221,7 @@ export default function ResetPasswordScreen() {
             </Text>
           </Dialog.Content>
           <Dialog.Actions>
-            <Button onPress={() => router.replace("/")}>
+            <Button onPress={() => routerFallback.smartBack("/")}>
               {t("reset_password_go_home")}
             </Button>
           </Dialog.Actions>

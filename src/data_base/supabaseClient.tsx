@@ -63,7 +63,7 @@ const R2 = {
       } = await supabase.auth.getSession();
 
       if (!session) {
-        console.error("No active session - user not logged in");
+        //console.error("No active session - user not logged in");
         return null;
       }
 
@@ -75,12 +75,12 @@ const R2 = {
       });
 
       if (error || !data?.url) {
-        console.error("R2 Signing Error:", error);
+        //console.error("R2 Signing Error:", error);
         return null;
       }
       return data.url;
     } catch (e) {
-      console.error("R2 Exception:", e);
+      //console.error("R2 Exception:", e);
       return null;
     }
   },
@@ -90,7 +90,9 @@ const R2 = {
     try {
       // A. Get Signed PUT URL
       const signedUrl = await R2.getSignedUrl(path, "upload", contentType);
-      if (!signedUrl) throw new Error("Could not get upload permission");
+      if (!signedUrl) {
+        return null;
+      }
 
       // B. Upload Logic
       if (Platform.OS === "web") {
@@ -107,7 +109,8 @@ const R2 = {
         });
 
         if (!uploadResponse.ok) {
-          throw new Error(`R2 Web Upload failed: ${uploadResponse.statusText}`);
+          //console.warn(`R2 Web Upload failed: ${uploadResponse.statusText}`);
+          return null;
         }
       } else {
         // --- MOBILE UPLOAD (FileSystem) ---
@@ -123,7 +126,7 @@ const R2 = {
 
       return path; // Return the key to save in DB
     } catch (e) {
-      console.error("R2 Upload Error:", e);
+      //console.error("R2 Upload Error:", e);
       return null;
     }
   },
@@ -136,7 +139,7 @@ const R2 = {
       } = await supabase.auth.getSession();
 
       if (!session) {
-        console.error("No active session");
+        //console.error("No active session");
         return;
       }
 
@@ -148,7 +151,7 @@ const R2 = {
         },
       });
     } catch (e) {
-      console.error("R2 Delete Error:", e);
+      //console.error("R2 Delete Error:", e);
     }
   },
   // 4. List Files (For folder cleanup)
@@ -159,7 +162,7 @@ const R2 = {
       } = await supabase.auth.getSession();
 
       if (!session) {
-        console.error("No active session");
+        //console.error("No active session");
         return [];
       }
 
@@ -173,7 +176,7 @@ const R2 = {
       if (error || !data?.files) return [];
       return data.files;
     } catch (e) {
-      console.error("R2 List Error:", e);
+      //console.error("R2 List Error:", e);
       return [];
     }
   },
@@ -219,7 +222,7 @@ export const db = {
       // Keep using your R2.getSignedUrl (the Edge Function) for privacy
       return await R2.getSignedUrl(cleanKey, "read");
     } catch (e) {
-      console.error("getSecureImageUrl Error:", e);
+      //console.error("getSecureImageUrl Error:", e);
       return null;
     }
   },
@@ -258,7 +261,7 @@ export const db = {
 
       return profile;
     } catch (e) {
-      console.log("Login exception:", e);
+      //console.log("Login exception:", e);
       return null;
     }
   },
@@ -304,11 +307,11 @@ export const db = {
       },
     });
     if (authError) {
-      console.error(
-        "Supabase Auth Error Detail:",
-        authError.message,
-        authError.status,
-      );
+      //console.error(
+      //  "Supabase Auth Error Detail:",
+      //  authError.message,
+      //  authError.status,
+      //);
 
       let type = "generic";
       if (authError.message.includes("already registered"))
@@ -382,7 +385,7 @@ export const db = {
       }
       return false;
     } catch (e) {
-      console.error("OAuth Error:", e);
+      //console.error("OAuth Error:", e);
       return null;
     }
   },
@@ -398,7 +401,7 @@ export const db = {
               path: "reset-password",
             });
 
-      console.log("Requesting reset with redirect to:", redirectTo);
+      //console.log("Requesting reset with redirect to:", redirectTo);
 
       const { error } = await supabase.auth.resetPasswordForEmail(email, {
         redirectTo: redirectTo,
@@ -407,7 +410,7 @@ export const db = {
       if (error) throw error;
       return true;
     } catch (e) {
-      console.error("Reset Password Error:", e);
+      //console.error("Reset Password Error:", e);
       return false;
     }
   },
@@ -459,7 +462,7 @@ export const db = {
       if (!response.ok) return null;
       return await response.json();
     } catch (error) {
-      console.log("the error we see ", error);
+      //console.log("the error we see ", error);
       return null;
     }
   },
@@ -506,7 +509,7 @@ export const db = {
 
       return await R2.upload(localUri, path, contentType);
     } catch (e) {
-      console.error("Course Upload Error:", e);
+      //console.error("Course Upload Error:", e);
       return null;
     }
   },
@@ -551,11 +554,44 @@ export const db = {
     await supabase.from("courses").delete().eq("course_id", courseId);
   },
 
-  renameCourse: async (oldName: string, newName: string) => {
+  // 1. Updates the name of the folder/course for ALL files in it
+  updateCourseName: async (
+    oldCourseName: string,
+    newCourseName: string,
+    domain: string,
+  ) => {
     const { error } = await supabase
       .from("courses")
-      .update({ course_name: newName })
-      .eq("course_name", oldName);
+      .update({ course_name: newCourseName })
+      .eq("domain", domain)
+      .eq("course_name", oldCourseName);
+
+    if (error) {
+      console.error("Error updating course name:", error);
+      return false;
+    }
+    return true;
+  },
+
+  // 2. Updates the expiry date for a specific, individual file
+  updateFileExpiry: async (fileId: string, expiresAt: string | null) => {
+    const { error } = await supabase
+      .from("courses")
+      .update({ expires_at: expiresAt })
+      .eq("course_id", fileId);
+
+    if (error) {
+      console.error("Error updating file expiry:", error);
+      return false;
+    }
+    return true;
+  },
+
+  updateFileHighlight: async (fileId: string, color: string | null) => {
+    const { error } = await supabase
+      .from("courses")
+      .update({ highlight_color: color })
+      .eq("course_id", fileId);
     return !error;
   },
 
@@ -564,10 +600,12 @@ export const db = {
   ): Promise<Record<string, any[]>> => {
     const { data } = await supabase
       .from("courses")
-      .select("course_id,course_name,title,file_type,file_url,expires_at")
+      .select(
+        "course_id,course_name,title,file_type,file_url,expires_at,highlight_color,course_order",
+      )
       .eq("domain", domain)
-      .order("course_name", { ascending: true })
-      .order("created_at", { ascending: true });
+      .order("course_order", { ascending: true }) // <-- ADD THIS LINE
+      .order("created_at", { ascending: true }); // Fallback for new courses
 
     if (!data) return {};
 
@@ -580,10 +618,34 @@ export const db = {
         title: row.title,
         type: row.file_type,
         path: row.file_url,
-        expires_at: row.expires_at, // Ensure this is mapped!
+        expires_at: row.expires_at,
+        highlight_color: row.highlight_color,
       });
     });
-    return formatted;
+    return formatted; // JS naturally preserves string key insertion order!
+  },
+
+  // 2. ADD THIS NEW FUNCTION at the bottom of the db object
+  updateAllCourseOrders: async (
+    orderedCourseNames: string[],
+    domain: string,
+  ) => {
+    try {
+      // Loop through the new ordered array and update the DB
+      const promises = orderedCourseNames.map((name, index) => {
+        return supabase
+          .from("courses")
+          .update({ course_order: index }) // The array index becomes the new order
+          .eq("course_name", name)
+          .eq("domain", domain);
+      });
+
+      await Promise.all(promises); // Wait for all updates to finish
+      return true;
+    } catch (error) {
+      console.error("Error updating course orders:", error);
+      return false;
+    }
   },
 
   getCourseResourceById: async (resourceId: string) => {
@@ -600,12 +662,79 @@ export const db = {
       path: data.file_url,
       course_name: data.course_name,
       domain: data.domain,
+      expires_at: data.expires_at,
+      highlight_color: data.highlight_color || null,
     };
   },
 
   // ==========================
   // EXERCISES
   // ==========================
+
+  // --- UPDATED SOLUTION FUNCTIONS ---
+  saveExerciseSolution: async (
+    exerciseId: string,
+    contentJson: string, // We will store the entire array of files/texts as a JSON string here
+    availableAt: string,
+    expiresAt: string | null,
+  ) => {
+    const { error } = await supabase
+      .from("exercises")
+      .update({
+        solution_type: "mixed", // We use 'mixed' to denote the new array format
+        solution_content: contentJson,
+        solution_available_at: availableAt,
+        solution_expires_at: expiresAt, // New column!
+      })
+      .eq("id", exerciseId);
+
+    if (error) console.error("Error saving solution:", error);
+    return !error;
+  },
+
+  // Inside your db object in supabaseClient.ts
+
+  deleteExerciseSolution: async (exerciseId: string) => {
+    try {
+      // 1. Fetch the current solution to find file paths
+      const { data, error: fetchError } = await supabase
+        .from("exercises")
+        .select("solution_content")
+        .eq("id", exerciseId)
+        .single();
+
+      if (fetchError) throw fetchError;
+
+      // 2. If there is content, parse it and delete files from R2
+      if (data?.solution_content) {
+        const items = JSON.parse(data.solution_content);
+        for (const item of items) {
+          // Only delete if it's a file (not text) and has a path
+          if (item.type !== "text" && item.path) {
+            await R2.delete(item.path);
+          }
+        }
+      }
+
+      // 3. Clear the database columns
+      const { error: updateError } = await supabase
+        .from("exercises")
+        .update({
+          solution_type: null,
+          solution_content: null,
+          solution_available_at: null,
+          solution_expires_at: null,
+        })
+        .eq("id", exerciseId);
+
+      if (updateError) throw updateError;
+
+      return true;
+    } catch (error) {
+      console.error("Error in deleteExerciseSolution:", error);
+      return false;
+    }
+  },
 
   getExerciseById: async (exerciseId: string) => {
     const { data } = await supabase
@@ -622,8 +751,33 @@ export const db = {
       .select("*")
       .eq("course_name", courseName)
       .eq("domain", domain)
+      .order("exercise_order", { ascending: true })
       .order("deadline", { ascending: true });
     return data || [];
+  },
+
+  updateExerciseHighlight: async (id: string, color: string | null) => {
+    const { error } = await supabase
+      .from("exercises")
+      .update({ highlight_color: color })
+      .eq("id", id);
+    return !error;
+  },
+
+  updateAllExerciseOrders: async (orderedExerciseIds: string[]) => {
+    try {
+      const promises = orderedExerciseIds.map((id, index) => {
+        return supabase
+          .from("exercises")
+          .update({ exercise_order: index }) // Index becomes the new order
+          .eq("id", id);
+      });
+      await Promise.all(promises);
+      return true;
+    } catch (error) {
+      console.error("Error updating exercise orders:", error);
+      return false;
+    }
   },
 
   createExercise: async (
@@ -632,6 +786,7 @@ export const db = {
     description: string,
     deadline: Date,
     domain: string,
+    maxScore: number,
   ) => {
     const { data, error } = await supabase
       .from("exercises")
@@ -641,6 +796,7 @@ export const db = {
         description,
         deadline: deadline.toISOString(),
         domain,
+        max_score: maxScore,
       })
       .select()
       .single();
@@ -652,10 +808,16 @@ export const db = {
     title: string,
     description: string,
     deadline: Date,
+    maxScore: number,
   ) => {
     const { error } = await supabase
       .from("exercises")
-      .update({ title, description, deadline: deadline.toISOString() })
+      .update({
+        title,
+        description,
+        deadline: deadline.toISOString(),
+        max_score: maxScore,
+      })
       .eq("id", exerciseId);
     return !error;
   },
@@ -686,7 +848,7 @@ export const db = {
 
       return !error;
     } catch (e) {
-      console.error("Delete Exercise error:", e);
+      //console.error("Delete Exercise error:", e);
       return false;
     }
   },
@@ -699,6 +861,19 @@ export const db = {
     fileType: string,
   ) => {
     try {
+      // --- NEW: Bypass R2 upload if this is just a text submission ---
+      if (fileType === "text") {
+        const { error } = await supabase.from("submissions").insert({
+          exercise_id: exerciseId,
+          user_id: userId,
+          student_name: studentName,
+          file_url: "text_submission", // Placeholder, no actual file
+          file_type: "text",
+          content_json: localUri, // Save the typed text directly here
+        });
+        //console.error("Submit Text DB Error:", error);
+        return !error;
+      }
       // 1. Determine Filename
       const filename = localUri.split("/").pop() || "submission";
 
@@ -736,12 +911,12 @@ export const db = {
       });
 
       if (error) {
-        console.error("Submit DB Error:", error);
+        //console.error("Submit DB Error:", error);
         return false;
       }
       return true;
     } catch (e) {
-      console.error("Submit Exception:", e);
+      //console.error("Submit Exception:", e);
       return false;
     }
   },
@@ -762,7 +937,7 @@ export const db = {
 
     const { data, error } = await query;
     if (error) {
-      console.error("Error fetching submissions:", error);
+      //console.error("Error fetching submissions:", error);
       return [];
     }
     return data;
@@ -770,16 +945,47 @@ export const db = {
 
   gradeSubmission: async (
     submissionId: string,
-    grade: string,
+    grade: number,
+    feedback: string,
+  ) => {
+    // FIX: Add .select() to verify the row was actually modified
+    const { data, error } = await supabase
+      .from("submissions")
+      .update({ grade, feedback })
+      .eq("id", submissionId)
+      .select();
+
+    if (error) {
+      //console.error("Database Error Grading:", error.message);
+      return { success: false, message: error.message };
+    }
+
+    // If no error, but data is empty, RLS blocked the update!
+    if (!data || data.length === 0) {
+      //console.error("Update blocked by Row Level Security (RLS) policies.");
+      return {
+        success: false,
+        message: "Blocked by Database Permissions (RLS)",
+      };
+    }
+
+    return { success: true, message: "Success" };
+  },
+  // --- NEW: Grade ALL submissions for a specific student ---
+  gradeStudentBulk: async (
+    exerciseId: string,
+    userId: string,
+    grade: number,
     feedback: string,
   ) => {
     const { error } = await supabase
       .from("submissions")
       .update({ grade, feedback })
-      .eq("id", submissionId);
+      .eq("exercise_id", exerciseId)
+      .eq("user_id", userId);
+
     return !error;
   },
-
   deleteSubmission: async (submissionId: string) => {
     const { data } = await supabase
       .from("submissions")
@@ -794,6 +1000,25 @@ export const db = {
       .delete()
       .eq("id", submissionId);
     return !error;
+  },
+  // Find this function and replace it completely
+  updateSubmissionContent: async (submissionId: string, newContent: string) => {
+    const { error } = await supabase
+      .from("submissions")
+      .update({
+        content_json: newContent,
+        // Optional: Also update the timestamp to show it was edited
+        submitted_at: new Date().toISOString(),
+      })
+      .eq("id", submissionId); // <-- THIS IS THE CRITICAL LINE THAT WAS MISSING/INCORRECT
+
+    if (error) {
+      console.error("Error updating submission content:", error.message);
+      return false;
+    }
+
+    // If we get here, it means the update was successful
+    return true;
   },
 
   // ==========================
@@ -813,7 +1038,7 @@ export const db = {
 
       return await R2.upload(localUri, path, mimeType);
     } catch (e) {
-      console.error("Chat Upload Error:", e);
+      //console.error("Chat Upload Error:", e);
       return null;
     }
   },
@@ -854,13 +1079,79 @@ export const db = {
     return !error;
   },
 
-  getMessages: async (domain: string) => {
+  getMessages: async (domain: string, userId: string) => {
     const { data } = await supabase
       .from("messages")
       .select("*")
       .eq("domain", domain)
       .order("created_at", { ascending: true });
-    return data || [];
+
+    // Filter out messages where the current user's ID is in the 'deleted_by' array
+    const messages = data || [];
+    return messages.filter((msg) => {
+      const deletedBy = msg.deleted_by || [];
+      return !deletedBy.includes(userId);
+    });
+  },
+
+  // HARD DELETE: Removes the message entirely and deletes R2 files
+  deleteMessageForEveryone: async (msgId: string) => {
+    try {
+      const { data } = await supabase
+        .from("messages")
+        .select("content")
+        .eq("message_id", msgId)
+        .single();
+
+      if (data && data.content) {
+        const content = data.content;
+        const attachments =
+          typeof content === "string"
+            ? content.startsWith("http")
+              ? [{ url: content }]
+              : []
+            : content.attachments || [];
+
+        for (const att of attachments) {
+          if (att.url) await R2.delete(att.url); // Ensure R2 is imported
+        }
+      }
+
+      const { error } = await supabase
+        .from("messages")
+        .delete()
+        .eq("message_id", msgId);
+
+      return !error;
+    } catch (e) {
+      return false;
+    }
+  },
+
+  // SOFT DELETE: Appends the user's ID to the deleted_by array
+  deleteMessageForMe: async (msgId: string, userId: string) => {
+    try {
+      // 1. Get the current deleted_by array
+      const { data } = await supabase
+        .from("messages")
+        .select("deleted_by")
+        .eq("message_id", msgId)
+        .single();
+
+      const currentDeletedBy = data?.deleted_by || [];
+
+      // 2. If the user isn't already in the array, add them
+      if (!currentDeletedBy.includes(userId)) {
+        const { error } = await supabase
+          .from("messages")
+          .update({ deleted_by: [...currentDeletedBy, userId] })
+          .eq("message_id", msgId);
+        return !error;
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
   },
 
   deleteMessage: async (msgId: string) => {
@@ -921,6 +1212,14 @@ export const db = {
       .from("profiles")
       .update({ domains: newDomainsList })
       .eq("user_id", userId);
+    return !error;
+  },
+
+  adminDeleteUser: async (userId: string) => {
+    const { error } = await supabase.rpc("admin_delete_user", {
+      target_user_id: userId,
+    });
+    if (error) console.error("Admin Delete Error:", error.message);
     return !error;
   },
 
@@ -998,13 +1297,17 @@ export const db = {
   },
 
   getMeetings: async (domain: string) => {
-    const now = new Date().toISOString();
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("meetings")
       .select("*")
       .eq("domain", domain)
-      .gte("start_time", now)
       .order("start_time", { ascending: true });
+
+    if (error) {
+      //console.error("Error fetching meetings:", error);
+      return [];
+    }
+
     return data || [];
   },
 
@@ -1015,8 +1318,9 @@ export const db = {
     type: string,
     userId: string,
     description: string,
+    durationMinutes: number = 60,
+    callId: string | null = null,
   ) => {
-    const callId = `${domain}_${Date.now()}`;
     const { error } = await supabase.from("meetings").insert({
       title,
       domain,
@@ -1025,10 +1329,26 @@ export const db = {
       type,
       call_id: callId,
       created_by: userId,
+      duration: durationMinutes,
     });
     return !error;
   },
+  // Add this to your db object in supabaseClient.ts
+  getMeetingCounts: async () => {
+    // Select only the domain column to be fast
+    const { data, error } = await supabase.from("meetings").select("domain");
 
+    if (error) return {};
+
+    // Aggregate counts in JavaScript
+    const counts: { [key: string]: number } = {};
+    data?.forEach((m: any) => {
+      if (m.domain) {
+        counts[m.domain] = (counts[m.domain] || 0) + 1;
+      }
+    });
+    return counts;
+  },
   updateMeeting: async (meetingId: string, updates: any) => {
     const { error } = await supabase
       .from("meetings")
@@ -1045,6 +1365,9 @@ export const db = {
     return !error;
   },
 
+  // ==========================
+  // NOTIFICATIONS
+  // ==========================
   sendNotification: async (
     title: string,
     body: string,
@@ -1066,7 +1389,35 @@ export const db = {
           data: extraData,
         },
       })
-      .catch((err) => console.error("Notification Error:", err));
+      .catch((err) => {
+        // Handle error silently
+      });
+  },
+
+  sendBroadcast: async (
+    domain: string,
+    senderId: string,
+    type: "course" | "exercise" | "grade" | "solution" | "meeting" | "chat",
+    titleInfo: string,
+    targetId: string,
+    extraDetails: string = "", // E.g., Deadline string, or meeting time
+  ) => {
+    try {
+      await supabase.functions.invoke("broadcast-notification", {
+        body: {
+          domain,
+          sender_id: senderId,
+          type,
+          title_info: titleInfo,
+          target_id: targetId,
+          extra_details: extraDetails,
+        },
+      });
+      return true;
+    } catch (e) {
+      console.error("Broadcast failed", e);
+      return false;
+    }
   },
 
   // ==========================
@@ -1141,7 +1492,7 @@ export const db = {
         .eq("id", id);
       return !deleteError;
     } catch (e) {
-      console.error("Delete Project Exception:", e);
+      //console.error("Delete Project Exception:", e);
       return false;
     }
   },
@@ -1165,7 +1516,7 @@ export const db = {
 
       return await R2.upload(localUri, path, _getContentType(fileName));
     } catch (e) {
-      console.error("Avatar Upload Error:", e);
+      //console.error("Avatar Upload Error:", e);
       return null;
     }
   },
@@ -1186,7 +1537,7 @@ export const db = {
 
       return await R2.upload(localUri, path, _getContentType(fileName));
     } catch (e) {
-      console.error("Logo Upload Error:", e);
+      //console.error("Logo Upload Error:", e);
       return null;
     }
   },
@@ -1198,20 +1549,10 @@ function _extractKey(urlOrKey: string): string {
   // If it's a full Supabase URL, strip it
   if (urlOrKey.startsWith("http")) {
     const marker = `/public/`;
-    // Usually: https://xyz.supabase.co/storage/v1/object/public/BUCKET/path/to/file
-    // OR R2: https://pub-xxx.r2.dev/path/to/file (If using public R2 links)
 
-    // For Supabase Legacy Migration:
     if (urlOrKey.includes(marker)) {
       const parts = urlOrKey.split(marker);
       if (parts.length > 1) {
-        // parts[1] is "BUCKET/path/to/file"
-        // We usually want just "path/to/file" if our R2 bucket structure matches.
-        // BUT, check your R2 bucket. If you migrated Supabase files directly,
-        // the R2 root might be the Supabase Bucket name, or it might be the contents.
-
-        // ASSUMPTION: You migrated contents of 'main_bucket' to R2 root.
-        // So we remove the bucket name from the path.
         const pathWithBucket = parts[1];
         const firstSlash = pathWithBucket.indexOf("/");
         if (firstSlash > -1) {

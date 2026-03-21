@@ -1,4 +1,3 @@
-import { useRouter } from "expo-router";
 import React, { useEffect, useState } from "react";
 import {
   Dimensions,
@@ -20,9 +19,11 @@ import {
   Surface,
   Text,
   TextInput,
+  Tooltip,
   useTheme,
 } from "react-native-paper";
 
+import { useSmartRouter } from "@/hooks/useSmartRouter";
 import { useAuth } from "../../src/context/AuthContext";
 import { db } from "../../src/data_base/supabaseClient";
 import { useTranslation } from "../../src/hooks/useTranslation";
@@ -31,7 +32,7 @@ const { width: windowWidth } = Dimensions.get("window");
 const isDesktop = windowWidth > 800;
 
 export default function BibleScreen() {
-  const router = useRouter();
+  const router = useSmartRouter();
   const theme = useTheme();
   const { user } = useAuth();
   const { t } = useTranslation();
@@ -146,9 +147,6 @@ export default function BibleScreen() {
         // Loop Chapters
         const chapters = book.chapters || book.Chapters || [];
         chapters.forEach((chap: any, cIndex: number) => {
-          // CRITICAL FIX FOR LSG:
-          // LSG chapters often don't have a number key, they just rely on order.
-          // KJV has 'chapter'. LSG uses index.
           const chapNum = chap.chapter || chap.ID || chap.number || cIndex + 1;
 
           // Loop Verses
@@ -156,9 +154,6 @@ export default function BibleScreen() {
           verses.forEach((v: any, vIndex: number) => {
             const text = v.text || v.Text || "";
 
-            // CRITICAL FIX FOR LSG VERSE 1:
-            // In your JSON, Verse 1 has NO ID. Verse 2 has ID:2.
-            // We use (vIndex + 1) as the ultimate fallback.
             const verseNum = v.verse || v.ID || v.number || vIndex + 1;
 
             if (text && text.toLowerCase().includes(query)) {
@@ -186,8 +181,6 @@ export default function BibleScreen() {
   const jumpToVerse = (result: any) => {
     setCurrentBook(result.book);
 
-    // If the chapter object doesn't have a number internally,
-    // we attach the calculated one from search so the UI looks good.
     const chapterToSet = {
       ...result.chapter,
       // Ensure 'chapter' or 'ID' property exists for the header title
@@ -214,7 +207,7 @@ export default function BibleScreen() {
         <View>
           {user?.role === "admin" && (
             <List.Item
-              title="Upload New Bible"
+              title={t("upload_bible")}
               left={(p) => (
                 <List.Icon {...p} icon="plus-circle" color="green" />
               )}
@@ -391,15 +384,20 @@ export default function BibleScreen() {
               <Appbar.BackAction onPress={() => setDrawerOpen(false)} />
             )}
             <Appbar.Content
-              title="Bible Explorer"
+              title={t("bible_explorer")}
               titleStyle={{ fontWeight: "900" }}
             />
-            <Appbar.Action icon="home" onPress={() => router.replace("/")} />
+            <Tooltip title={t("go_home")}>
+              <Appbar.Action
+                icon="home"
+                onPress={() => router.smartBack("/")}
+              />
+            </Tooltip>
           </Appbar.Header>
 
           {selectedBible && (
             <Searchbar
-              placeholder="Search verses..."
+              placeholder={t("search_verse")}
               onChangeText={setSearchQuery}
               value={searchQuery}
               onSubmitEditing={handleSearch}
@@ -469,7 +467,7 @@ export default function BibleScreen() {
                   iconColor="#eee"
                 />
                 <Text variant="headlineSmall" style={{ color: "#ccc" }}>
-                  Pick a book to start reading
+                  {t("pick_a_book")}
                 </Text>
               </View>
             )}
@@ -482,23 +480,39 @@ export default function BibleScreen() {
         <Dialog
           visible={isDialogVisible}
           onDismiss={() => setDialogVisible(false)}
-          style={{ maxWidth: 500, alignSelf: "center" }}
+          // FIX: Added width for mobile and removed any vertical flex inheritance
+          style={{
+            maxWidth: 500,
+            width: isDesktop ? 500 : windowWidth * 0.9,
+            alignSelf: "center",
+            backgroundColor: "white", // Ensures background doesn't bleed
+          }}
         >
-          <Dialog.Title>Admin: Bible Import</Dialog.Title>
+          <Dialog.Title style={{ fontSize: 18 }}>
+            Admin: {t("bible_import")}
+          </Dialog.Title>
           <Dialog.Content>
             <TextInput
               label="Display Name"
               value={bibleName}
               onChangeText={setBibleName}
               mode="outlined"
+              style={{ marginBottom: 10 }}
             />
-            <Text style={{ marginTop: 10, opacity: 0.6 }}>
-              Import logic remains in the background.
+            <Text style={{ opacity: 0.6, fontSize: 13 }}>
+              {t("bible_note_msg") || "Import logic remains in the background."}
             </Text>
           </Dialog.Content>
           <Dialog.Actions>
-            <Button onPress={() => setDialogVisible(false)}>Close</Button>
-            <Button mode="contained">Process</Button>
+            <Button onPress={() => setDialogVisible(false)}>
+              {t("close")}
+            </Button>
+            <Button
+              mode="contained"
+              //onPress={() => console.log("Process Bible")}
+            >
+              {t("process")}
+            </Button>
           </Dialog.Actions>
         </Dialog>
       </Portal>

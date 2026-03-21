@@ -25,6 +25,7 @@ import {
   Text,
 } from "react-native-paper";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { CustomAlertComponent } from "../src/components/ui/CustomAlertComponent";
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
 import { db } from "../src/data_base/supabaseClient";
 import { useTranslation } from "../src/hooks/useTranslation";
@@ -77,6 +78,7 @@ export default function RootLayout() {
       <PaperProvider theme={theme}>
         <AuthProvider>
           <RootNavigator fontsLoaded={fontsLoaded} />
+          <CustomAlertComponent />
         </AuthProvider>
       </PaperProvider>
     </SafeAreaProvider>
@@ -126,7 +128,7 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
   // 2. The Logout Action
   const handleAutoLogout = useCallback(async () => {
     if (user) {
-      console.log("Auto-logout triggered due to inactivity");
+      //console.log("Auto-logout triggered due to inactivity");
       await signOut(); // This calls your context signOut which calls db.logout
       router.replace("/screens/LoginScreen");
     }
@@ -229,7 +231,7 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
 
     notificationListener.current =
       Notifications.addNotificationReceivedListener((notification) => {
-        console.log("Notification Received:", notification);
+        //console.log("Notification Received:", notification);
       });
 
     responseListener.current =
@@ -249,11 +251,16 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
             if (data?.targetId) {
               targetPath += `&targetType=${type}&targetId=${data.targetId}`;
             }
-          } else if (domainSlug === "bible")
+          } else if (type === "meeting") {
+            // --- ADDED THIS TO HANDLE MEETINGS ---
+            targetPath = `/screens/MeetingSchedulerScreen?domain=${domainSlug}&targetId=${data?.targetId || ""}`;
+          } else if (domainSlug === "bible") {
             targetPath = "/screens/BibleScreen";
-          else if (domainSlug === "account")
+          } else if (domainSlug === "account") {
             targetPath = "/screens/AccountScreen";
-          else targetPath = "/";
+          } else {
+            targetPath = "/";
+          }
 
           if (user && !authLoading) {
             router.push(targetPath as any);
@@ -280,7 +287,7 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
 
     const handleDeepLink = async () => {
       globalLastProcessedUrl = url; // Mark as handled immediately
-      console.log("Deep Link Detected & Processing:", url);
+      //console.log("Deep Link Detected & Processing:", url);
 
       const isResetUrl =
         url.includes("type=recovery") || url.includes("reset-password");
@@ -310,13 +317,13 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
           accessToken = params["access_token"];
           refreshToken = params["refresh_token"];
         } catch (e) {
-          console.error("Token Parse Error", e);
+          //console.error("Token Parse Error", e);
         }
 
         // 3. Set Session (Only if we aren't already logged in with valid session to prevent extra re-renders)
         // Note: For Signup/Recovery we usually want to force the session from the link
         if (accessToken && refreshToken) {
-          console.log("Exchanging tokens...");
+          //console.log("Exchanging tokens...");
           const success = await db.setSession(accessToken, refreshToken);
           if (success) {
             // Give AuthContext a moment to react
@@ -333,7 +340,7 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
           router.replace("/welcome");
         }
       } catch (err) {
-        console.error("Deep Link Error:", err);
+        //console.error("Deep Link Error:", err);
       } finally {
         // 5. Release UI Block (This runs no matter what)
         // We add a small delay to ensure the Navigation state has updated
@@ -502,10 +509,13 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
       */}
         <Stack.Screen
           name="screens/ActiveCallScreen"
-          options={{ gestureEnabled: false }}
+          options={{
+            headerShown: false, // Forcefully hide the header
+            title: t("active_call") || "Active Call", // Clean fallback name
+            gestureEnabled: false,
+          }}
         />
 
-        {/* Other screens... */}
         <Stack.Screen name="screens/BibleScreen" />
         <Stack.Screen name="screens/UserManagementScreen" />
         <Stack.Screen name="screens/AccountScreen" />
@@ -548,7 +558,7 @@ async function registerForPushNotificationsAsync() {
       finalStatus = status;
     }
     if (finalStatus !== "granted") {
-      console.log("Failed to get push token!");
+      //console.log("Failed to get push token!");
       return;
     }
     try {
@@ -557,7 +567,7 @@ async function registerForPushNotificationsAsync() {
         Constants?.easConfig?.projectId;
       token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
     } catch (e) {
-      console.log("Error getting token:", e);
+      //console.log("Error getting token:", e);
     }
   }
   return token;

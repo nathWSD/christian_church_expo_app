@@ -1,5 +1,5 @@
+import { useSmartRouter } from "@/hooks/useSmartRouter";
 import { useAuth } from "@/src/context/AuthContext";
-import { useRouter } from "expo-router";
 import React from "react";
 import {
   Image,
@@ -13,7 +13,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useTranslation } from "../src/hooks/useTranslation";
 
 export default function WelcomeScreen() {
-  const router = useRouter();
+  const routerFallback = useSmartRouter();
   const { t } = useTranslation();
   const { user } = useAuth();
   const theme = useTheme();
@@ -38,7 +38,7 @@ export default function WelcomeScreen() {
           ]}
         >
           <Image
-            source={require("../assets/images/icon.png")}
+            source={require("../assets/images/icon-web.png")}
             style={styles.logo}
           />
 
@@ -59,7 +59,7 @@ export default function WelcomeScreen() {
 
           <Button
             mode="contained"
-            onPress={() => router.replace("/")}
+            onPress={() => routerFallback.smartBack("/")}
             style={styles.button}
             contentStyle={{ height: 50 }}
             labelStyle={{ fontSize: 16, fontWeight: "bold" }}

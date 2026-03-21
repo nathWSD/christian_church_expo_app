@@ -1,9 +1,8 @@
+import { useSmartRouter } from "@/hooks/useSmartRouter";
 import * as ImagePicker from "expo-image-picker";
-import { useRouter } from "expo-router";
 import React, { useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Platform, // <--- Import Platform
   ScrollView,
   StyleSheet,
@@ -22,13 +21,14 @@ import {
   useTheme,
 } from "react-native-paper";
 import SecureImage from "../../src/components/SecureImage";
+import { CustomAlert as Alert } from "../../src/components/ui/CustomAlert";
 import { useAuth } from "../../src/context/AuthContext";
 import { db } from "../../src/data_base/supabaseClient";
 import { useTranslation } from "../../src/hooks/useTranslation";
 
 export default function AccountScreen() {
   const theme = useTheme();
-  const router = useRouter();
+  const router = useSmartRouter();
 
   // Get refreshUserProfile from context
   const { user, signOut, setUser, refreshUserProfile } = useAuth();
@@ -78,9 +78,7 @@ export default function AccountScreen() {
 
         if (success) {
           await refreshUserProfile();
-          // On Web, Alerts are boring, but they work.
-          if (Platform.OS !== "web")
-            Alert.alert(t("success"), "Profile picture updated!");
+          Alert.alert(t("success"), "Profile picture updated!");
         } else {
           Alert.alert(t("error"), "Could not save profile picture URL.");
         }
@@ -105,8 +103,7 @@ export default function AccountScreen() {
     if (success) {
       await refreshUserProfile();
       setUser({ ...user, ...updates });
-      if (Platform.OS !== "web")
-        Alert.alert(t("success"), t("profile_updated"));
+      Alert.alert(t("success"), t("profile_updated"));
     } else {
       Alert.alert(t("error"), t("update_failed"));
     }
@@ -142,7 +139,7 @@ export default function AccountScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: "#f5f5f5" }}>
       <Appbar.Header style={{ backgroundColor: "white" }}>
-        <Appbar.BackAction onPress={() => router.back()} />
+        <Appbar.BackAction onPress={() => router.smartBack("/")} />
         <Appbar.Content title={t("my_account")} />
       </Appbar.Header>
 

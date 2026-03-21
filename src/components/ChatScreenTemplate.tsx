@@ -1,4 +1,3 @@
-import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { Audio } from "expo-av";
 import * as Clipboard from "expo-clipboard";
 import * as DocumentPicker from "expo-document-picker";
@@ -6,42 +5,47 @@ import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Alert,
   FlatList,
-  Image,
+  Keyboard,
   KeyboardAvoidingView,
-  Modal,
   NativeScrollEvent,
   NativeSyntheticEvent,
-  TextInput as NativeTextInput,
   Platform,
+  Pressable,
   StyleSheet,
-  TouchableOpacity,
   View,
 } from "react-native";
+// Update this specific line in your imports:
 import {
-  ActivityIndicator,
-  Appbar,
-  Button,
-  Checkbox,
-  Dialog,
   Divider,
   IconButton,
-  List,
-  Menu,
   Portal,
   Surface,
   Text,
-  TextInput,
   useTheme,
 } from "react-native-paper";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import FloatingMediaPlayer from "../../src/components/FloatingMediaPlayer";
+// Hooks & Context
+import { useSmartRouter } from "@/hooks/useSmartRouter";
 import { useAuth } from "../../src/context/AuthContext";
 import { db, supabase } from "../../src/data_base/supabaseClient";
 import { useTranslation } from "../../src/hooks/useTranslation";
+
+// Components
+import FloatingMediaPlayer from "../../src/components/FloatingMediaPlayer";
 import ChatBubble from "./ChatBubble";
-import SecureAvatar from "./SecureAvatar";
+
+// --- NEW MODULAR IMPORTS ---
+import { useNavigation } from "expo-router";
+import { CustomAlert as Alert } from "../../src/components/ui/CustomAlert";
+import ChatAttachmentSheet from "./ChatScreen/ChatAttachmentSheet";
+import ChatHeader from "./ChatScreen/ChatHeader";
+import ChatInputBar from "./ChatScreen/ChatInputBar";
+import ChatAudienceDialog from "./ChatScreen/Dialogs/ChatAudienceDialog";
+import ChatDeleteConfirmDialog from "./ChatScreen/Dialogs/ChatDeleteConfirmDialog";
+import ChatMessageMenuDialog from "./ChatScreen/Dialogs/ChatMessageMenuDialog";
+import ChatParticipantsModal from "./ChatScreen/Dialogs/ChatParticipantsModal";
 
 type Props = {
   domain: string;
@@ -49,11 +53,14 @@ type Props = {
 };
 
 export default function ChatScreenTemplate({ domain, title }: Props) {
-  const theme = useTheme();
+  const routerFallback = useSmartRouter();
   const router = useRouter();
+
   const { user } = useAuth();
   const { t } = useTranslation();
   const flatListRef = useRef<FlatList>(null);
+  const insets = useSafeAreaInsets();
+  const theme = useTheme();
 
   // --- DATA STATE ---
   const [messages, setMessages] = useState<any[]>([]);
@@ -84,7 +91,7 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     mimeType: string;
   } | null>(null);
 
-  // --- ATTACHMENT MENU STATE (Web Compatible) ---
+  // --- ATTACHMENT MENU STATE ---
   const [attachmentMenuVisible, setAttachmentMenuVisible] = useState(false);
 
   // --- SETTINGS STATE ---
@@ -103,11 +110,15 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
   const [replyingTo, setReplyingTo] = useState<any>(null);
 
   const [deleteConfirmVisible, setDeleteConfirmVisible] = useState(false);
+  const navigation = useNavigation();
 
-  const onReply = () => {
-    setReplyingTo(selectedMsgForMenu);
-    setMenuVisible(false);
-  };
+  // Add this to your ChatScreenTemplate
+  useEffect(() => {
+    // This runs when the Chat Screen is closed/unmounted
+    return () => {
+      Keyboard.dismiss();
+    };
+  }, []);
 
   // ==========================================
   // 1. REAL-TIME LOGIC
@@ -120,37 +131,59 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
       .on(
         "postgres_changes",
         {
-          event: "INSERT",
+          event: "*", // Listen to INSERT, UPDATE, and DELETE
           schema: "public",
           table: "messages",
           filter: `domain=eq.${domain}`,
         },
         (payload) => {
-          const newMsg = payload.new;
+          if (payload.eventType === "INSERT") {
+            const newMsg = payload.new;
+            setMessages((prev) => {
+              if (prev.some((m) => m.message_id === newMsg.message_id))
+                return prev;
 
-          setMessages((prev) => {
-            if (prev.some((m) => m.message_id === newMsg.message_id))
-              return prev;
-
-            const filtered = prev.filter((m) => {
-              if (!m.isPending) return true;
-              const tempText =
-                typeof m.content === "string" ? m.content : m.content.text;
-              const newText =
-                typeof newMsg.content === "string"
-                  ? newMsg.content
-                  : newMsg.content.text;
-              return tempText !== newText;
+              const filtered = prev.filter((m) => {
+                if (!m.isPending) return true;
+                const tempText =
+                  typeof m.content === "string" ? m.content : m.content.text;
+                const newText =
+                  typeof newMsg.content === "string"
+                    ? newMsg.content
+                    : newMsg.content.text;
+                return tempText !== newText;
+              });
+              return [...filtered, newMsg];
             });
 
-            return [...filtered, newMsg];
-          });
-
-          if (isAtBottom || newMsg.sender_id === user?.user_id) {
-            setTimeout(
-              () => flatListRef.current?.scrollToEnd({ animated: true }),
-              200,
+            if (isAtBottom || newMsg.sender_id === user?.user_id) {
+              setTimeout(
+                () => flatListRef.current?.scrollToEnd({ animated: true }),
+                200,
+              );
+            }
+          } else if (payload.eventType === "DELETE") {
+            // A message was HARD DELETED (Delete for everyone)
+            setMessages((prev) =>
+              prev.filter((m) => m.message_id !== payload.old.message_id),
             );
+          } else if (payload.eventType === "UPDATE") {
+            const updatedMsg = payload.new;
+            // Check if the message was SOFT DELETED for the current user
+            const deletedBy = updatedMsg.deleted_by || [];
+            if (deletedBy.includes(user?.user_id)) {
+              // Remove it from the UI if it was deleted for me
+              setMessages((prev) =>
+                prev.filter((m) => m.message_id !== updatedMsg.message_id),
+              );
+            } else {
+              // Otherwise, it was just a normal edit/update
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.message_id === updatedMsg.message_id ? updatedMsg : m,
+                ),
+              );
+            }
           }
         },
       )
@@ -159,10 +192,12 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [domain, isAtBottom]);
+  }, [domain, isAtBottom, user?.user_id]);
 
   const loadMessages = async () => {
-    const data = await db.getMessages(domain);
+    if (!user?.user_id) return;
+    // Pass user_id to filter out messages the user previously deleted for themselves
+    const data = await db.getMessages(domain, user.user_id);
     setMessages(data);
     setLoading(false);
   };
@@ -227,6 +262,7 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     setTempAttachment(null);
     setIsUploading(true);
     setReplyingTo(null);
+    setAttachmentMenuVisible(false); // Close menu
     scrollToBottom();
 
     // Optimistic UI Update
@@ -272,7 +308,6 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     try {
       let uploadedAttachments = [];
       if (attachmentToSend) {
-        // Platform specific logic is handled inside db.uploadChatFile (SupabaseClient)
         const publicUrl = await db.uploadChatFile(
           attachmentToSend.uri,
           domain,
@@ -309,38 +344,117 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
           : null,
       );
 
-      const notifBody = attachmentToSend
+      const timeStr = new Date().toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+
+      // 2. Format what kind of message it is (Text vs Attachment)
+      const messageContent = attachmentToSend
         ? `${t("chat_screen_sent_a")} ${attachmentToSend.type}`
         : textToSend;
 
-      db.sendNotification(
-        `${title}`,
-        `${user.full_name}: ${notifBody}`,
+      // 3. Build the new rich notification body
+      // Example output:
+      // [Youth Group] John Doe:
+      // Hello everyone!
+      // 🕒 10:30 AM
+      const richNotificationBody = `[${title}] ${user.full_name}:\n${messageContent}\n🕒 ${timeStr}`;
+
+      // 4. Send the broadcast
+      await db.sendBroadcast(
         domain,
         user.user_id,
-        targets,
-        [],
-        { targetType: "chat", domain: domain, title: title },
+        "chat", // Type: chat
+        richNotificationBody, // The newly formatted push notification body
+        "", // target_id
+        JSON.stringify(targets), // extra_details for role filtering
       );
     } catch (e) {
-      console.error(e);
+      //console.error(e);
       Alert.alert(t("error"), t("chat_screen_error_send"));
     }
     setIsUploading(false);
   };
 
   // ==========================================
-  // 5. ATTACHMENT HANDLERS
+  // 5. ATTACHMENT HANDLERS (Pop-up Logic)
   // ==========================================
   const handleAttachmentPress = () => {
-    // Open Menu instead of Alert for Web compatibility
-    setAttachmentMenuVisible(true);
+    // Toggle: if open, close it; if closed, open it.
+    if (attachmentMenuVisible) {
+      setAttachmentMenuVisible(false);
+    } else {
+      Keyboard.dismiss(); // Close keyboard to make room
+      setAttachmentMenuVisible(true);
+    }
+  };
+
+  // 1. Logic to handle the Camera Icon click
+  const onPressCameraIcon = () => {
+    setAttachmentMenuVisible(false);
+
+    if (Platform.OS === "web") return; // Double safety
+
+    Alert.alert(
+      t("choose_mode") || "Camera",
+      t("choose_mode_msg") || "Select an option:",
+      [
+        {
+          text: t("video") || "Record Video",
+          onPress: () => launchNativeCamera("videos"),
+        },
+        {
+          text: t("photo") || "Take Photo",
+          onPress: () => launchNativeCamera("images"),
+        },
+        {
+          text: t("cancel") || "Cancel",
+          style: "cancel",
+        },
+      ],
+      { cancelable: true },
+    );
+  };
+
+  // 2. The specific launcher
+  const launchNativeCamera = async (mode: "images" | "videos") => {
+    // 1. Check Permission
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert(t("permission_needed"), t("camera_access_needed"));
+      return;
+    }
+
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: [mode], // Forces the specific native app (Video Recorder OR Photo Camera)
+      allowsEditing: false, // CRITICAL: Setting this to FALSE ensures the Back button works to cancel
+      quality: 0.5,
+    });
+
+    // 3. Handle Cancellation (User pressed Back/Cancel)
+    if (result.canceled) {
+      // This block runs when user closes camera without taking pic
+      return;
+    }
+
+    // 4. Handle Success
+    const asset = result.assets[0];
+    const isVideo = asset.type === "video" || mode === "videos";
+
+    setTempAttachment({
+      uri: asset.uri,
+      type: isVideo ? "video" : "image",
+      name:
+        asset.fileName ||
+        (isVideo ? `cam_vid_${Date.now()}.mp4` : `cam_img_${Date.now()}.jpg`),
+      mimeType: asset.mimeType || (isVideo ? "video/mp4" : "image/jpeg"),
+    });
   };
 
   const pickImage = async () => {
     setAttachmentMenuVisible(false);
     let result = await ImagePicker.launchImageLibraryAsync({
-      // FIX: Use string array instead of deprecated MediaTypeOptions
       mediaTypes: ["images", "videos"],
       quality: 0.5,
     });
@@ -349,7 +463,7 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
       const asset = result.assets[0];
       setTempAttachment({
         uri: asset.uri,
-        type: asset.type === "video" ? "video" : "image", // Determine type correctly
+        type: asset.type === "video" ? "video" : "image",
         name:
           asset.fileName ||
           (asset.type === "video" ? "video.mp4" : "image.jpg"),
@@ -378,11 +492,11 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
           uri: asset.uri,
           type: type,
           name: asset.name,
-          mimeType: asset.mimeType || "application/octet-stream", // Capture this
+          mimeType: asset.mimeType || "application/octet-stream",
         });
       }
     } catch (e) {
-      console.log("File pick error", e);
+      //console.log("File pick error", e);
     }
   };
 
@@ -391,9 +505,13 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
   // ==========================================
   const startRecording = async () => {
     if (Platform.OS === "web") {
-      Alert.alert(t("info"), "Audio recording not supported on Web yet.");
+      Alert.alert(
+        t("info_record"),
+        "Audio recording not supported on Web yet.",
+      );
       return;
     }
+    setAttachmentMenuVisible(false);
     try {
       if (permissionResponse?.status !== "granted") await requestPermission();
       await Audio.setAudioModeAsync({
@@ -420,7 +538,7 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     if (uri) {
       const now = new Date().toISOString();
       const audioName = `voice_message_${Date.now()}.m4a`;
-      const audioMime = "audio/mpeg"; // Standard for voice messages
+      const audioMime = "audio/mpeg";
 
       // Optimistic UI
       const tempMsg = {
@@ -442,7 +560,6 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
 
       setIsUploading(true);
 
-      // FIX: Use hardcoded name and mimeType for the audio file
       const publicUrl = await db.uploadChatFile(
         uri,
         domain,
@@ -508,25 +625,30 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     await db.updateMessage(editingMessage.message_id, newContent);
   };
 
-  // 1. Just opens the custom confirmation dialog
   const onDelete = () => {
-    setMenuVisible(false); // Close the options menu
-    setDeleteConfirmVisible(true); // Open the confirmation dialog
+    setMenuVisible(false);
+    setDeleteConfirmVisible(true);
   };
 
-  // 2. Performs the actual database/state update
   const confirmDeleteAction = async () => {
-    if (!selectedMsgForMenu) return;
+    if (!selectedMsgForMenu || !user) return;
 
-    // Optimistic UI update
-    setMessages((prev) =>
-      prev.filter((m) => m.message_id !== selectedMsgForMenu.message_id),
-    );
+    const msgId = selectedMsgForMenu.message_id;
+    const isOwner = selectedMsgForMenu.sender_id === user.user_id;
+    const isAdmin = user.role === "admin";
 
+    // Optimistically remove from UI
+    setMessages((prev) => prev.filter((m) => m.message_id !== msgId));
     setDeleteConfirmVisible(false);
 
-    // Database call
-    await db.deleteMessage(selectedMsgForMenu.message_id);
+    // Business Logic:
+    // If Admin OR if it's the User's own message -> Delete for Everyone
+    // If it's another member's message / admin's message -> Delete for Me
+    if (isOwner || isAdmin) {
+      await db.deleteMessageForEveryone(msgId);
+    } else {
+      await db.deleteMessageForMe(msgId, user.user_id);
+    }
   };
 
   const scrollToMessage = (messageId: string) => {
@@ -539,159 +661,194 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
       });
   };
 
-  // ==========================================
-  // RENDER
-  // ==========================================
+  // ... inside ChatScreenTemplate function ...
+
+  const getDateLabel = (dateStr: string) => {
+    const date = new Date(dateStr);
+    const now = new Date();
+
+    // Reset time to compare strictly by calendar day
+    const startOfToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+    );
+    const startOfDate = new Date(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate(),
+    );
+
+    const oneDay = 24 * 60 * 60 * 1000;
+    const diffTime = startOfToday.getTime() - startOfDate.getTime();
+    const diffDays = Math.round(diffTime / oneDay);
+
+    if (diffDays === 0) {
+      return t("today") || "Today";
+    } else if (diffDays === 1) {
+      return t("yesterday") || "Yesterday";
+    } else if (diffDays < 7 && diffDays > 1) {
+      // Create an array mapping getDay() (0-6) to your translation keys
+      const days = [
+        "day_sunday", // 0
+        "day_monday", // 1
+        "day_tuesday", // 2
+        "day_wednesday", // 3
+        "day_thursday", // 4
+        "day_friday", // 5
+        "day_saturday", // 6
+      ];
+      // Get the key based on the day index
+      const dayKey = days[date.getDay()];
+      // Return translated string (fallback to English if key missing)
+      return (
+        t(dayKey) || date.toLocaleDateString(undefined, { weekday: "long" })
+      );
+    } else {
+      // Older than a week: Show full date
+      return date.toLocaleDateString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+      });
+    }
+  };
+
+  const isSameDay = (dateStr1: string, dateStr2: string) => {
+    const d1 = new Date(dateStr1);
+    const d2 = new Date(dateStr2);
+    return (
+      d1.getFullYear() === d2.getFullYear() &&
+      d1.getMonth() === d2.getMonth() &&
+      d1.getDate() === d2.getDate()
+    );
+  };
+
   return (
-    // FULL SCREEN VIEW (Removes maxWidth constraint)
     <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
-      <Appbar.Header style={{ backgroundColor: theme.colors.surface }}>
-        <Appbar.BackAction onPress={() => router.back()} />
-        <TouchableOpacity
-          style={{ flex: 1, justifyContent: "center", paddingHorizontal: 10 }}
-          onPress={handleOpenParticipants}
-        >
-          <View>
-            <View style={{ flexDirection: "row", alignItems: "center" }}>
-              <Text variant="titleMedium" numberOfLines={1}>
-                {title}
-              </Text>
-              <MaterialCommunityIcons
-                name="chevron-right"
-                size={20}
-                color="gray"
-              />
-            </View>
-            <Text
-              variant="bodySmall"
-              style={{ opacity: 0.7 }}
-              numberOfLines={1}
-            >
-              {targets.length === 2
-                ? t("chat_screen_everyone")
-                : t("chat_screen_only_admins")}
-            </Text>
-          </View>
-        </TouchableOpacity>
+      {/* 1. MODULAR HEADER */}
+      <ChatHeader
+        title={title}
+        targets={targets}
+        t={t}
+        onBack={() => {
+          // 1. Force the keyboard to close
+          Keyboard.dismiss();
 
-        {Platform.OS !== "web" && (
-          <Appbar.Action
-            icon="video"
-            onPress={() =>
-              router.push({
-                pathname: "/screens/MeetingSchedulerScreen",
-                params: { domain: domain },
-              })
-            }
-          />
-        )}
-        <Appbar.Action
-          icon="account-group"
-          onPress={() => setIsAudienceDialogVisible(true)}
-        />
-      </Appbar.Header>
-
-      <KeyboardAvoidingView
-        behavior={
-          Platform.OS === "ios"
-            ? "padding"
-            : Platform.OS === "web"
-              ? "height"
-              : undefined
+          // 2. Wait 50-100ms for the keyboard animation to start going down
+          // before triggering the screen transition
+          setTimeout(() => {
+            routerFallback.smartBack();
+          }, 100);
+        }}
+        onParticipants={handleOpenParticipants}
+        onMeeting={() =>
+          router.push({
+            pathname: "/screens/MeetingSchedulerScreen",
+            params: { domain },
+          })
         }
-        style={{ flex: 1 }}
-        keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 0}
-      >
+        onAudience={() => setIsAudienceDialogVisible(true)}
+      />
+
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
         <View style={{ flex: 1 }}>
+          {attachmentMenuVisible && (
+            <Pressable
+              style={[StyleSheet.absoluteFill, { zIndex: 1 }]}
+              onPress={() => setAttachmentMenuVisible(false)}
+            />
+          )}
+
           <FlatList
             ref={flatListRef}
             data={messages}
             keyExtractor={(item) => item.message_id}
             onScroll={handleScroll}
-            scrollEventThrottle={16}
-            onLayout={() => {
-              if (messages.length > 0 && isAtBottom)
-                flatListRef.current?.scrollToEnd({ animated: false });
-            }}
-            onContentSizeChange={() => {
-              if (!loading && isAtBottom)
-                flatListRef.current?.scrollToEnd({ animated: false });
-            }}
-            onScrollToIndexFailed={(info) => {
-              setTimeout(
-                () =>
-                  flatListRef.current?.scrollToIndex({
-                    index: info.index,
-                    animated: true,
-                  }),
-                500,
+            // FIX: Keyboard dismisses smoothly when scrolling
+            keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
+            // Allows the list to adjust smoothly when the container shrinks
+            removeClippedSubviews={Platform.OS === "android"}
+            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+            renderItem={({ item, index }) => {
+              // RESTORED: Date Separator Logic
+              const showDateSeparator =
+                index === 0 ||
+                !isSameDay(item.created_at, messages[index - 1].created_at);
+              const dateLabel = getDateLabel(item.created_at);
+
+              return (
+                <View>
+                  {showDateSeparator && (
+                    <View style={styles.dateSeparator}>
+                      <Divider
+                        style={{ flex: 1, backgroundColor: "#ccc" }}
+                        bold
+                      />
+                      <Text
+                        style={[
+                          styles.dateLabel,
+                          { backgroundColor: theme.colors.background },
+                        ]}
+                      >
+                        {dateLabel}
+                      </Text>
+                      <Divider
+                        style={{ flex: 1, backgroundColor: "#ccc" }}
+                        bold
+                      />
+                    </View>
+                  )}
+                  <ChatBubble
+                    message={item}
+                    isMe={item.sender_id === user?.user_id}
+                    onPressAttachment={(url, type) => {
+                      setViewerUrl(url);
+                      setViewerType(type);
+                    }}
+                    onLongPress={() => handleLongPress(item)}
+                    onPressReply={scrollToMessage}
+                  />
+                </View>
               );
             }}
-            renderItem={({ item }) => (
-              <ChatBubble
-                message={item}
-                isMe={item.sender_id === user?.user_id}
-                onPressAttachment={(url, type) => {
-                  setViewerUrl(url);
-                  setViewerType(type);
-                }}
-                onLongPress={() => handleLongPress(item)}
-                onPressReply={scrollToMessage}
-              />
-            )}
-            contentContainerStyle={{ paddingBottom: 10, paddingTop: 10 }}
           />
-          {showScrollBottomBtn ? (
+
+          {showScrollBottomBtn && (
             <IconButton
               icon="arrow-down"
               mode="contained"
-              containerColor={theme.colors.primary}
-              iconColor="white"
-              size={24}
               style={styles.floatingButton}
               onPress={scrollToBottom}
             />
-          ) : null}
+          )}
         </View>
 
-        {tempAttachment ? (
+        {/* RESTORED: Attachment Preview JSX */}
+        {tempAttachment && (
           <Surface style={styles.previewContainer} elevation={2}>
             <View style={styles.previewContent}>
-              <MaterialCommunityIcons
-                name={
+              <IconButton
+                icon={
                   tempAttachment.type === "image" ? "image" : "file-document"
                 }
-                size={24}
-                color={theme.colors.primary}
               />
-              <Text style={{ flex: 1, marginLeft: 10 }} numberOfLines={1}>
+              <Text style={{ flex: 1 }} numberOfLines={1}>
                 {tempAttachment.name}
               </Text>
               <IconButton
                 icon="close"
-                size={20}
                 onPress={() => setTempAttachment(null)}
               />
             </View>
-            {tempAttachment.type === "image" ? (
-              <Image
-                source={{ uri: tempAttachment.uri }}
-                style={styles.previewImage}
-              />
-            ) : null}
           </Surface>
-        ) : null}
+        )}
 
-        {replyingTo ? (
+        {/* RESTORED: ReplyingTo Preview JSX */}
+        {replyingTo && (
           <Surface style={styles.replyBar} elevation={2}>
-            <View
-              style={{
-                flex: 1,
-                borderLeftWidth: 4,
-                borderLeftColor: theme.colors.primary,
-                paddingLeft: 8,
-              }}
-            >
+            <View style={styles.replyContent}>
               <Text style={{ color: theme.colors.primary, fontWeight: "bold" }}>
                 {replyingTo.sender_name}
               </Text>
@@ -702,322 +859,78 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
                     t("chat_screen_attachment_label")}
               </Text>
             </View>
-            <IconButton
-              icon="close"
-              size={20}
-              onPress={() => setReplyingTo(null)}
-            />
+            <IconButton icon="close" onPress={() => setReplyingTo(null)} />
           </Surface>
-        ) : null}
+        )}
 
-        <Surface style={styles.inputBar} elevation={4}>
-          {/* ATTACHMENT MENU (Replaces Alert for Web) */}
-          <Menu
-            visible={attachmentMenuVisible}
-            onDismiss={() => setAttachmentMenuVisible(false)}
-            anchor={
-              <IconButton
-                icon="paperclip"
-                onPress={handleAttachmentPress}
-                disabled={isUploading || isRecording}
-              />
-            }
-          >
-            <Menu.Item
-              onPress={pickImage}
-              title={t("chat_screen_image")}
-              leadingIcon="image"
-            />
-            <Menu.Item
-              onPress={pickFile}
-              title={t("chat_screen_file")}
-              leadingIcon="file-document"
-            />
-          </Menu>
+        <ChatAttachmentSheet
+          visible={attachmentMenuVisible}
+          t={t}
+          onPickImage={pickImage}
+          onPickFile={pickFile}
+        />
 
-          <View style={styles.textInputContainer}>
-            {isRecording ? (
-              <View style={styles.recordingIndicator}>
-                <View style={styles.recordingDot} />
-                <Text style={{ color: "red", fontWeight: "bold" }}>
-                  {t("chat_screen_recording")}
-                </Text>
-              </View>
-            ) : (
-              <TextInput
-                mode="outlined"
-                placeholder={
-                  tempAttachment
-                    ? t("chat_screen_placeholder_caption")
-                    : replyingTo
-                      ? t("chat_screen_placeholder_reply")
-                      : t("chat_screen_placeholder_msg")
-                }
-                value={inputText}
-                onChangeText={setInputText}
-                multiline={true}
-                dense={true}
-                cursorColor={theme.colors.primary}
-                selectionColor={theme.colors.primary}
-                textColor="black"
-                outlineColor="transparent"
-                activeOutlineColor="transparent"
-                style={styles.textInput}
-                render={(props) => (
-                  <NativeTextInput
-                    {...props}
-                    scrollEnabled={true}
-                    {...({
-                      showsVerticalScrollIndicator: true,
-                      persistentScrollbar: true,
-                    } as any)}
-                    textAlignVertical="top"
-                  />
-                )}
-              />
-            )}
-          </View>
-
-          {isRecording ? (
-            <IconButton
-              icon="stop"
-              mode="contained"
-              containerColor={theme.colors.error}
-              iconColor="white"
-              onPress={stopAndSendAudio}
-            />
-          ) : inputText.length > 0 || tempAttachment ? (
-            <IconButton
-              icon="send"
-              mode="contained"
-              containerColor={theme.colors.primary}
-              iconColor="white"
-              onPress={handleSend}
-              disabled={isUploading}
-            />
-          ) : (
-            <IconButton
-              icon="microphone"
-              onPress={startRecording}
-              iconColor={theme.colors.primary}
-              disabled={Platform.OS === "web"}
-            />
-          )}
-        </Surface>
+        <ChatInputBar
+          inputText={inputText}
+          setInputText={setInputText}
+          onSend={handleSend}
+          onAttachmentToggle={handleAttachmentPress}
+          onCamera={onPressCameraIcon}
+          onStartRecord={startRecording}
+          onStopRecord={stopAndSendAudio}
+          isRecording={isRecording}
+          isUploading={isUploading}
+          replyingTo={replyingTo}
+          tempAttachment={tempAttachment}
+          t={t}
+          theme={theme}
+          insets={insets}
+        />
       </KeyboardAvoidingView>
 
-      {/* PARTICIPANTS MODAL (Constrained Width for Web) */}
-      <Modal
-        visible={participantsVisible}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setParticipantsVisible(false)}
-      >
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: "rgba(0,0,0,0.3)",
-            justifyContent: "center",
-          }}
-        >
-          <View
-            style={{
-              backgroundColor: "white",
-              width: "100%",
-              maxWidth: 600,
-              alignSelf: "center",
-              height: Platform.OS === "web" ? "80%" : "100%",
-              borderRadius: Platform.OS === "web" ? 8 : 0,
-            }}
-          >
-            <Appbar.Header style={{ backgroundColor: "white", elevation: 0 }}>
-              <Appbar.Action
-                icon="close"
-                onPress={() => setParticipantsVisible(false)}
-              />
-              <Appbar.Content
-                title={
-                  <View>
-                    <Text variant="titleMedium">
-                      {t("chat_participants_title") || "Group Info"}
-                    </Text>
-                    <Text variant="bodySmall" style={{ opacity: 0.7 }}>
-                      {participants.length}{" "}
-                      {t("chat_participants_count_suffix") || "members"}
-                    </Text>
-                  </View>
-                }
-              />
-            </Appbar.Header>
-            <Divider />
-
-            {loadingParticipants ? (
-              <View
-                style={{
-                  flex: 1,
-                  justifyContent: "center",
-                  alignItems: "center",
-                }}
-              >
-                <ActivityIndicator size="large" />
-              </View>
-            ) : (
-              <FlatList
-                data={participants}
-                keyExtractor={(item) => item.user_id}
-                renderItem={({ item }) => (
-                  <List.Item
-                    title={item.full_name}
-                    description={`@${item.username}`}
-                    left={(props) => (
-                      <SecureAvatar
-                        path={item.avatar_url}
-                        size={40}
-                        fallbackIcon="account"
-                        style={props.style}
-                      />
-                    )}
-                    right={(props) => (
-                      <View
-                        style={{ flexDirection: "row", alignItems: "center" }}
-                      >
-                        {item.role === "admin" && (
-                          <Text
-                            style={{
-                              color: theme.colors.primary,
-                              fontSize: 12,
-                              marginRight: 5,
-                              fontWeight: "bold",
-                            }}
-                          >
-                            ADMIN
-                          </Text>
-                        )}
-                        {item.user_id === user?.user_id && (
-                          <Text style={{ color: "gray", fontSize: 12 }}>
-                            YOU
-                          </Text>
-                        )}
-                      </View>
-                    )}
-                  />
-                )}
-              />
-            )}
-          </View>
-        </View>
-      </Modal>
-
+      {/* 5. MODULAR DIALOGS & MODALS */}
       <Portal>
-        {/* MESSAGE MENU */}
-        <Dialog
+        <ChatParticipantsModal
+          visible={participantsVisible}
+          onClose={() => setParticipantsVisible(false)}
+          participants={participants}
+          loading={loadingParticipants}
+          t={t}
+          user={user}
+        />
+
+        <ChatMessageMenuDialog
           visible={menuVisible}
           onDismiss={() => setMenuVisible(false)}
-          style={{ maxWidth: 400, width: "90%", alignSelf: "center" }}
-        >
-          <Dialog.Title>{t("chat_screen_menu_title")}</Dialog.Title>
-          <Dialog.Content>
-            <List.Item
-              title={t("chat_screen_menu_reply")}
-              left={(p) => <List.Icon {...p} icon="reply" />}
-              onPress={onReply}
-            />
-            <List.Item
-              title={t("chat_screen_menu_copy")}
-              left={(p) => <List.Icon {...p} icon="content-copy" />}
-              onPress={onCopy}
-            />
-            {selectedMsgForMenu?.sender_id === user?.user_id && (
-              <List.Item
-                title={t("chat_screen_menu_edit")}
-                left={(p) => <List.Icon {...p} icon="pencil" />}
-                onPress={onEdit}
-              />
-            )}
-            {(selectedMsgForMenu?.sender_id === user?.user_id ||
-              user?.role === "admin") && (
-              <List.Item
-                title={t("chat_screen_menu_delete")}
-                titleStyle={{ color: "red" }}
-                left={(p) => <List.Icon {...p} icon="delete" color="red" />}
-                onPress={onDelete}
-              />
-            )}
-          </Dialog.Content>
-        </Dialog>
-      </Portal>
+          selectedMsg={selectedMsgForMenu}
+          user={user}
+          t={t}
+          onReply={() => {
+            setReplyingTo(selectedMsgForMenu);
+            setMenuVisible(false);
+          }}
+          onCopy={onCopy}
+          onEdit={onEdit}
+          onDelete={onDelete}
+        />
 
-      <Portal>
-        {/* AUDIENCE DIALOG (Fixed Width) */}
-        <Dialog
+        <ChatAudienceDialog
           visible={isAudienceDialogVisible}
           onDismiss={() => setIsAudienceDialogVisible(false)}
-          style={{ maxWidth: 400, width: "90%", alignSelf: "center" }}
-        >
-          <Dialog.Title>{t("chat_screen_audience_title")}</Dialog.Title>
-          <Dialog.Content>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                marginBottom: 10,
-              }}
-            >
-              <Checkbox
-                status={targets.includes("admin") ? "checked" : "unchecked"}
-                onPress={() => {}}
-                disabled
-              />
-              <Text>{t("chat_screen_audience_admins")}</Text>
-            </View>
-            <View style={{ flexDirection: "row", alignItems: "center" }}>
-              <Checkbox
-                status={targets.includes("member") ? "checked" : "unchecked"}
-                onPress={() => {
-                  setTargets((prev) =>
-                    prev.includes("member") ? ["admin"] : ["admin", "member"],
-                  );
-                }}
-              />
-              <Text>{t("chat_screen_audience_members")}</Text>
-            </View>
-          </Dialog.Content>
-          <Dialog.Actions>
-            <Button onPress={() => setIsAudienceDialogVisible(false)}>
-              {t("chat_screen_audience_done")}
-            </Button>
-          </Dialog.Actions>
-        </Dialog>
-        <Dialog
+          targets={targets}
+          setTargets={setTargets}
+          t={t}
+        />
+
+        <ChatDeleteConfirmDialog
           visible={deleteConfirmVisible}
           onDismiss={() => setDeleteConfirmVisible(false)}
-          style={{ maxWidth: 400, width: "90%", alignSelf: "center" }}
-        >
-          <Dialog.Icon icon="alert-circle" color={theme.colors.error} />
-          <Dialog.Title style={{ textAlign: "center" }}>
-            {t("chat_screen_delete_confirm_title")}
-          </Dialog.Title>
-          <Dialog.Content>
-            <Text variant="bodyMedium" style={{ textAlign: "center" }}>
-              {t("chat_screen_delete_confirm_msg")}
-            </Text>
-          </Dialog.Content>
-          <Dialog.Actions>
-            <Button onPress={() => setDeleteConfirmVisible(false)}>
-              {t("cancel")}
-            </Button>
-            <Button
-              mode="contained"
-              buttonColor={theme.colors.error}
-              onPress={confirmDeleteAction}
-            >
-              {t("delete")}
-            </Button>
-          </Dialog.Actions>
-        </Dialog>
+          onConfirm={confirmDeleteAction}
+          t={t}
+          theme={theme}
+        />
       </Portal>
 
-      {/* MEDIA VIEWER (Renders last to cover everything) */}
       <FloatingMediaPlayer
         url={viewerUrl}
         type={viewerType}
@@ -1028,36 +941,30 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
 }
 
 const styles = StyleSheet.create({
-  inputBar: {
+  floatingButton: { position: "absolute", right: 10, bottom: 20, elevation: 5 },
+  dateSeparator: {
     flexDirection: "row",
-    alignItems: "flex-end",
-    padding: 8,
-    backgroundColor: "white",
-    borderTopWidth: 1,
-    borderColor: "#eee",
-  },
-  textInputContainer: {
-    flex: 1,
-    backgroundColor: "#f0f0f0",
-    borderRadius: 20,
-    marginHorizontal: 5,
-    minHeight: 40,
-    maxHeight: 120,
-    paddingVertical: 2,
-  },
-  textInput: { backgroundColor: "transparent", fontSize: 16, minHeight: 40 },
-  loadingOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: "rgba(0,0,0,0.5)",
-    justifyContent: "center",
     alignItems: "center",
+    justifyContent: "center",
+    marginVertical: 15,
+    paddingHorizontal: 20,
+    opacity: 0.8,
+  },
+  dateLabel: {
+    marginHorizontal: 10,
+    fontSize: 12,
+    color: "#777",
+    fontWeight: "bold",
+    textTransform: "uppercase",
+    paddingHorizontal: 8,
   },
   previewContainer: {
     backgroundColor: "#f5f5f5",
-    padding: 10,
+    padding: 5,
     borderTopWidth: 1,
     borderColor: "#ddd",
   },
+  previewContent: { flexDirection: "row", alignItems: "center" },
   replyBar: {
     backgroundColor: "#e3f2fd",
     padding: 10,
@@ -1066,35 +973,10 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
   },
-  previewContent: { flexDirection: "row", alignItems: "center" },
-  previewImage: {
-    width: 100,
-    height: 100,
-    borderRadius: 8,
-    marginTop: 5,
-    marginLeft: 35,
-  },
-  recordingIndicator: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingLeft: 10,
-    height: 40,
-  },
-  recordingDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: "red",
-  },
-  floatingButton: {
-    position: "absolute",
-    right: 10,
-    bottom: 20,
-    elevation: 5,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 3,
+  replyContent: {
+    flex: 1,
+    borderLeftWidth: 4,
+    borderLeftColor: "#2196F3",
+    paddingLeft: 8,
   },
 });

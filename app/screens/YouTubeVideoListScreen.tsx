@@ -1,3 +1,4 @@
+import { useSmartRouter } from "@/hooks/useSmartRouter";
 import Constants from "expo-constants";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import React, { useEffect, useState } from "react";
@@ -8,7 +9,7 @@ import {
   RefreshControl,
   StyleSheet,
   View,
-  useWindowDimensions
+  useWindowDimensions,
 } from "react-native";
 import { Appbar, Card, Searchbar, Text, useTheme } from "react-native-paper";
 import { useTranslation } from "../../src/hooks/useTranslation";
@@ -28,6 +29,7 @@ export default function YouTubeVideoListScreen() {
   const { channelId, channelName } = useLocalSearchParams();
   const theme = useTheme();
   const router = useRouter();
+  const routerFallback = useSmartRouter();
   const { t } = useTranslation();
 
   // RESPONSIVE LOGIC
@@ -78,7 +80,7 @@ export default function YouTubeVideoListScreen() {
   return (
     <View style={styles.outerContainer}>
       <Appbar.Header elevated>
-        <Appbar.BackAction onPress={() => router.back()} />
+        <Appbar.BackAction onPress={() => routerFallback.smartBack()} />
         <Appbar.Content title={(channelName as string) || "Videos"} />
       </Appbar.Header>
 

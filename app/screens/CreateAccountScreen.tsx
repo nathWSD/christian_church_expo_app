@@ -1,4 +1,4 @@
-import { useRouter } from "expo-router";
+import { useSmartRouter } from "@/hooks/useSmartRouter";
 import React, { useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -38,7 +38,7 @@ if (Platform.OS === "web" && typeof document !== "undefined") {
 }
 
 export default function CreateAccountScreen() {
-  const router = useRouter();
+  const router = useSmartRouter();
   const { t } = useTranslation();
   const theme = useTheme();
   const { width } = useWindowDimensions();
@@ -200,7 +200,7 @@ export default function CreateAccountScreen() {
 
       {!isDesktop && (
         <Appbar.Header elevated style={{ backgroundColor: "#fff" }}>
-          <Appbar.BackAction onPress={() => router.back()} />
+          <Appbar.BackAction onPress={() => router.smartBack()} />
           <Appbar.Content title={t("create_account")} />
         </Appbar.Header>
       )}
@@ -224,7 +224,7 @@ export default function CreateAccountScreen() {
               <Button
                 icon="arrow-left"
                 mode="text"
-                onPress={() => router.back()}
+                onPress={() => router.smartBack()}
                 style={{ alignSelf: "flex-start" }}
               >
                 {t("back")}
@@ -368,7 +368,7 @@ export default function CreateAccountScreen() {
               >
                 {t("create_account_btn")}
               </Button>
-              <Button mode="text" onPress={() => router.back()}>
+              <Button mode="text" onPress={() => router.smartBack()}>
                 {t("already_have_account")}
               </Button>
             </View>
@@ -390,7 +390,7 @@ export default function CreateAccountScreen() {
             <Button
               onPress={() => {
                 setSuccessDialog({ ...successDialog, visible: false });
-                router.back();
+                router.smartBack();
               }}
             >
               OK

@@ -4,7 +4,6 @@ import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  Alert,
   Image,
   Platform,
   RefreshControl,
@@ -27,6 +26,7 @@ import {
   Surface,
   Text,
   TextInput,
+  Tooltip,
   useTheme,
 } from "react-native-paper";
 
@@ -34,6 +34,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "../src/context/AuthContext";
 import { db, supabase } from "../src/data_base/supabaseClient";
 import { useTranslation } from "../src/hooks/useTranslation";
+import { CustomAlert as Alert } from "../src/components/ui/CustomAlert";
 
 type IconName = keyof typeof MaterialCommunityIcons.glyphMap;
 
@@ -254,6 +255,7 @@ export default function HomeScreen() {
         account: "/screens/AccountScreen",
         admin_panel: "/screens/UserManagementScreen",
         youtube_feed: "/screens/YouTubeChannelSelectScreen",
+        meetings: "/screens/MeetingSchedulerScreen",
       };
       if (staticRoutes[project.domain_slug])
         router.push(staticRoutes[project.domain_slug] as any);
@@ -366,25 +368,27 @@ export default function HomeScreen() {
                 {user.full_name}
               </Text>
             </View>
-            <TouchableOpacity
-              onPress={() => router.push("/screens/AccountScreen")}
-            >
-              {user.avatar_url ? (
-                <SecureImage
-                  path={user.avatar_url}
-                  style={[
-                    styles.headerAvatar,
-                    { width: 60, height: 60, borderRadius: 30 },
-                  ]}
-                />
-              ) : (
-                <Avatar.Text
-                  size={60}
-                  label={user.full_name?.substring(0, 2).toUpperCase()}
-                  style={styles.headerAvatar}
-                />
-              )}
-            </TouchableOpacity>
+            <Tooltip title={t("my_account")}>
+              <TouchableOpacity
+                onPress={() => router.push("/screens/AccountScreen")}
+              >
+                {user.avatar_url ? (
+                  <SecureImage
+                    path={user.avatar_url}
+                    style={[
+                      styles.headerAvatar,
+                      { width: 60, height: 60, borderRadius: 30 },
+                    ]}
+                  />
+                ) : (
+                  <Avatar.Text
+                    size={60}
+                    label={user.full_name?.substring(0, 2).toUpperCase()}
+                    style={styles.headerAvatar}
+                  />
+                )}
+              </TouchableOpacity>
+            </Tooltip>
           </View>
         </View>
 
@@ -477,23 +481,29 @@ export default function HomeScreen() {
           style={[styles.bottomNav, { width: isDesktop ? 500 : "90%" }]}
           elevation={4}
         >
-          <IconButton
-            icon="account-outline"
-            size={28}
-            onPress={() => router.push("/screens/AccountScreen")}
-          />
-          <IconButton
-            icon="home"
-            size={32}
-            iconColor={theme.colors.primary}
-            onPress={() => {}}
-          />
-          <IconButton
-            icon="logout"
-            size={28}
-            iconColor={theme.colors.error}
-            onPress={signOut}
-          />
+          <Tooltip title={t("my_account")}>
+            <IconButton
+              icon="account-outline"
+              size={28}
+              onPress={() => router.push("/screens/AccountScreen")}
+            />
+          </Tooltip>
+          <Tooltip title={t("go_home")}>
+            <IconButton
+              icon="home"
+              size={32}
+              iconColor={theme.colors.primary}
+              onPress={() => {}}
+            />
+          </Tooltip>
+          <Tooltip title={t("logout")}>
+            <IconButton
+              icon="logout"
+              size={28}
+              iconColor={theme.colors.error}
+              onPress={signOut}
+            />
+          </Tooltip>
         </Surface>
 
         {/* --- MENU DIALOG (Long Press) --- */}
