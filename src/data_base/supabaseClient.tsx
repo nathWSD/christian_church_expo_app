@@ -23,6 +23,8 @@ const FOLDER_PROJECT_LOGOS =
   env.STORAGE_BUCKET_PROJECT_LOGOS || "project_logos";
 const FOLDER_USER_AVATARS =
   env.STORAGE_BUCKET_USERSAVATAR_IMAGES || "user_avatar_images";
+// Add this near your other FOLDER constants at the top of supabaseClient.ts
+const FOLDER_MEETINGS = env.STORAGE_BUCKET_MEETINGS || "meetings";
 
 const browserSafeStorage = {
   getItem: (key: string) => {
@@ -482,23 +484,20 @@ export const db = {
 
   uploadCourseFile: async (
     localUri: string,
-    courseName: string,
+    folderNameOrId: string,
     domain: string,
     specificTitle?: string, // Pass file.title from the picker here!
   ) => {
     try {
-      // 1. Get filename from title (Web) or URI (Mobile)
       let filename = specificTitle || localUri.split("/").pop() || "file.bin";
 
-      // 2. Sanitize
       const cleanFilename = filename.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const cleanFolder = courseName.replace(/[^a-zA-Z0-9._-]/g, "_");
       const cleanDomain = domain.replace(/[^a-zA-Z0-9._-]/g, "_");
       const timestamp = Math.floor(Date.now() / 1000);
 
-      const path = `${FOLDER_COURSES}/${cleanDomain}/${cleanFolder}/${timestamp}_${cleanFilename}`;
+      // 🚨 CRITICAL CHANGE: The physical path now uses the permanent folderId!
+      const path = `${FOLDER_COURSES}/${cleanDomain}/${folderNameOrId}/${timestamp}_${cleanFilename}`;
 
-      // 3. Determine Content-Type (CRITICAL for Web Parsing)
       let contentType = "application/octet-stream";
       const lowerName = cleanFilename.toLowerCase();
       if (lowerName.endsWith(".pdf")) contentType = "application/pdf";
@@ -509,7 +508,6 @@ export const db = {
 
       return await R2.upload(localUri, path, contentType);
     } catch (e) {
-      //console.error("Course Upload Error:", e);
       return null;
     }
   },
@@ -523,6 +521,8 @@ export const db = {
     domain: string,
     contentJson: any = null,
     expires_at: string | null = null,
+    visible_from: string | null = null,
+    folder_id: string,
   ) => {
     const { data, error } = await supabase
       .from("courses")
@@ -535,6 +535,8 @@ export const db = {
         domain,
         content_json: contentJson,
         expires_at: expires_at ? expires_at : null,
+        visible_from: visible_from ? visible_from : null,
+        folder_id: folder_id,
       })
       .select()
       .single();
@@ -560,28 +562,60 @@ export const db = {
     newCourseName: string,
     domain: string,
   ) => {
-    const { error } = await supabase
+    // We ONLY update the string name.
+    // We don't need to touch R2 because the files are stored inside their permanent `folder_id` path!
+    const { error: courseError } = await supabase
       .from("courses")
       .update({ course_name: newCourseName })
       .eq("domain", domain)
       .eq("course_name", oldCourseName);
 
-    if (error) {
-      console.error("Error updating course name:", error);
-      return false;
-    }
+    if (courseError) return false;
+
+    await supabase
+      .from("exercises")
+      .update({ course_name: newCourseName })
+      .eq("domain", domain)
+      .eq("course_name", oldCourseName);
+
     return true;
+  },
+  // --- 1. NEW HELPER: Get existing folder_id or create a new one ---
+  getOrCreateFolderId: async (domain: string, courseName: string) => {
+    // Try to find an existing file in this course to get its folder_id
+    const { data } = await supabase
+      .from("courses")
+      .select("folder_id")
+      .eq("domain", domain)
+      .eq("course_name", courseName)
+      .not("folder_id", "is", null)
+      .limit(1)
+      .maybeSingle();
+
+    if (data && data.folder_id) {
+      return data.folder_id; // Return the existing Mother ID
+    }
+
+    // If it's a brand new course, generate a new random folder ID
+    return `folder_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
   },
 
   // 2. Updates the expiry date for a specific, individual file
-  updateFileExpiry: async (fileId: string, expiresAt: string | null) => {
+  updateFileDates: async (
+    fileId: string,
+    expiresAt: string | null,
+    visibleFrom: string | null, // <-- ADDED
+  ) => {
     const { error } = await supabase
       .from("courses")
-      .update({ expires_at: expiresAt })
+      .update({
+        expires_at: expiresAt,
+        visible_from: visibleFrom,
+      })
       .eq("course_id", fileId);
 
     if (error) {
-      console.error("Error updating file expiry:", error);
+      //console.error("Error updating file dates:", error);
       return false;
     }
     return true;
@@ -601,11 +635,11 @@ export const db = {
     const { data } = await supabase
       .from("courses")
       .select(
-        "course_id,course_name,title,file_type,file_url,expires_at,highlight_color,course_order",
+        "course_id,course_name,title,file_type,file_url,expires_at,visible_from,highlight_color,course_order",
       )
       .eq("domain", domain)
-      .order("course_order", { ascending: true }) // <-- ADD THIS LINE
-      .order("created_at", { ascending: true }); // Fallback for new courses
+      .order("course_order", { ascending: true })
+      .order("created_at", { ascending: true });
 
     if (!data) return {};
 
@@ -619,13 +653,13 @@ export const db = {
         type: row.file_type,
         path: row.file_url,
         expires_at: row.expires_at,
+        visible_from: row.visible_from,
         highlight_color: row.highlight_color,
       });
     });
     return formatted; // JS naturally preserves string key insertion order!
   },
 
-  // 2. ADD THIS NEW FUNCTION at the bottom of the db object
   updateAllCourseOrders: async (
     orderedCourseNames: string[],
     domain: string,
@@ -643,7 +677,7 @@ export const db = {
       await Promise.all(promises); // Wait for all updates to finish
       return true;
     } catch (error) {
-      console.error("Error updating course orders:", error);
+      //console.error("Error updating course orders:", error);
       return false;
     }
   },
@@ -663,6 +697,7 @@ export const db = {
       course_name: data.course_name,
       domain: data.domain,
       expires_at: data.expires_at,
+      visible_from: data.visible_from,
       highlight_color: data.highlight_color || null,
     };
   },
@@ -674,22 +709,29 @@ export const db = {
   // --- UPDATED SOLUTION FUNCTIONS ---
   saveExerciseSolution: async (
     exerciseId: string,
-    contentJson: string, // We will store the entire array of files/texts as a JSON string here
+    contentJson: string,
     availableAt: string,
     expiresAt: string | null,
+    excludeNonSubmitters: boolean = false,
+    excludedUsers: any[] = [],
   ) => {
     const { error } = await supabase
       .from("exercises")
       .update({
-        solution_type: "mixed", // We use 'mixed' to denote the new array format
+        solution_type: "mixed",
         solution_content: contentJson,
         solution_available_at: availableAt,
-        solution_expires_at: expiresAt, // New column!
+        solution_expires_at: expiresAt,
+        exclude_non_submitters: excludeNonSubmitters,
+        excluded_users: excludedUsers,
       })
       .eq("id", exerciseId);
 
-    if (error) console.error("Error saving solution:", error);
-    return !error;
+    if (error) {
+      //console.error("Error saving solution:", error);
+      return false;
+    }
+    return true;
   },
 
   // Inside your db object in supabaseClient.ts
@@ -731,7 +773,7 @@ export const db = {
 
       return true;
     } catch (error) {
-      console.error("Error in deleteExerciseSolution:", error);
+      //console.error("Error in deleteExerciseSolution:", error);
       return false;
     }
   },
@@ -775,7 +817,7 @@ export const db = {
       await Promise.all(promises);
       return true;
     } catch (error) {
-      console.error("Error updating exercise orders:", error);
+      //console.error("Error updating exercise orders:", error);
       return false;
     }
   },
@@ -859,64 +901,55 @@ export const db = {
     studentName: string,
     localUri: string,
     fileType: string,
+    domain: string,
   ) => {
     try {
-      // --- NEW: Bypass R2 upload if this is just a text submission ---
       if (fileType === "text") {
         const { error } = await supabase.from("submissions").insert({
           exercise_id: exerciseId,
           user_id: userId,
           student_name: studentName,
-          file_url: "text_submission", // Placeholder, no actual file
+          file_url: "text_submission",
           file_type: "text",
-          content_json: localUri, // Save the typed text directly here
+          content_json: localUri,
+          domain: domain,
         });
-        //console.error("Submit Text DB Error:", error);
         return !error;
       }
-      // 1. Determine Filename
+
       const filename = localUri.split("/").pop() || "submission";
-
-      // 2. Upload to R2 (Cloudflare)
-      // Path: submissions/{exerciseId}/{userId}_{timestamp}_{filename}
       const cleanName = filename.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const path = `submissions/${exerciseId}/${userId}_${Date.now()}_${cleanName}`;
+      const cleanDomain = domain.replace(/[^a-zA-Z0-9._-]/g, "_");
 
-      // Determine Content Type
+      // --- NEW PATH STRUCTURE ---
+      // courses/{domain}/submissions/{exerciseId}/{userId}_{timestamp}_{filename}
+      const path = `${FOLDER_COURSES}/${cleanDomain}/submissions/${exerciseId}/${userId}_${Date.now()}_${cleanName}`;
+
       let contentType = "image/jpeg";
       if (fileType === "pdf" || filename.toLowerCase().endsWith(".pdf")) {
         contentType = "application/pdf";
       }
 
       const publicUrl = await R2.upload(localUri, path, contentType);
-
       if (!publicUrl) return false;
 
-      // 3. NEW: Parse PDF if applicable
       let parsedJson = null;
       if (fileType === "pdf" || contentType === "application/pdf") {
-        // Call the existing parser function
-        // Note: We might need to sign the URL first if the parser can't access private R2 links
         parsedJson = await db.parsePdfOnServer(publicUrl);
       }
 
-      // 4. Save to Database (including content_json)
       const { error } = await supabase.from("submissions").insert({
         exercise_id: exerciseId,
         user_id: userId,
         student_name: studentName,
-        file_url: publicUrl, // This is the R2 Key
+        file_url: publicUrl, // This is now the key: courses/domain/submissions/...
         file_type: fileType,
-        content_json: parsedJson, // <--- SAVING THE TEXT DATA
+        content_json: parsedJson,
+        domain: domain,
       });
 
-      if (error) {
-        //console.error("Submit DB Error:", error);
-        return false;
-      }
-      return true;
+      return !error;
     } catch (e) {
-      //console.error("Submit Exception:", e);
       return false;
     }
   },
@@ -1013,7 +1046,7 @@ export const db = {
       .eq("id", submissionId); // <-- THIS IS THE CRITICAL LINE THAT WAS MISSING/INCORRECT
 
     if (error) {
-      console.error("Error updating submission content:", error.message);
+      //console.error("Error updating submission content:", error.message);
       return false;
     }
 
@@ -1219,8 +1252,11 @@ export const db = {
     const { error } = await supabase.rpc("admin_delete_user", {
       target_user_id: userId,
     });
-    if (error) console.error("Admin Delete Error:", error.message);
-    return !error;
+    if (error) {
+      // console.error("Admin Delete Error:", error.message);
+      return false;
+    }
+    return true;
   },
 
   updateUserProfile: async (userId: string, updatedData: any) => {
@@ -1320,6 +1356,7 @@ export const db = {
     description: string,
     durationMinutes: number = 60,
     callId: string | null = null,
+    validUntil: Date | null = null,
   ) => {
     const { error } = await supabase.from("meetings").insert({
       title,
@@ -1330,6 +1367,7 @@ export const db = {
       call_id: callId,
       created_by: userId,
       duration: durationMinutes,
+      valid_until: validUntil ? validUntil.toISOString() : null,
     });
     return !error;
   },
@@ -1365,6 +1403,55 @@ export const db = {
     return !error;
   },
 
+  triggerCloudSync: async (meeting: any, userId: string) => {
+    try {
+      // FIRE AND FORGET: Trigger the Edge function
+      // It handles the long-running task on Supabase servers
+      // NOTE: comment out for development
+      supabase.functions
+        .invoke("transfer-recording", {
+          body: {
+            meetingId: meeting.id,
+            domain: meeting.domain,
+            callId: meeting.call_id,
+            callType: meeting.type,
+            title: meeting.title,
+            userId: userId,
+          },
+        })
+        .catch();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  },
+
+  /**
+   * Primary: Ends the meeting globally and starts the recording transfer
+   */
+  endMeetingAndTransfer: async (
+    meeting: any,
+    userId: string,
+    streamCall: any,
+  ) => {
+    try {
+      // 1. Set status to ended in Supabase
+      await db.updateMeeting(meeting.id, { status: "ended" });
+
+      // 2. Kill the Stream Call (Global Kick + Stop Record)
+      if (streamCall) {
+        await streamCall.endCall();
+      }
+
+      // 3. Trigger the Cloud Transfer & Notification pipeline
+      await db.triggerCloudSync(meeting, userId);
+
+      return true;
+    } catch (e) {
+      //console.error("End meeting workflow failed:", e);
+      return false;
+    }
+  },
   // ==========================
   // NOTIFICATIONS
   // ==========================
@@ -1397,10 +1484,19 @@ export const db = {
   sendBroadcast: async (
     domain: string,
     senderId: string,
-    type: "course" | "exercise" | "grade" | "solution" | "meeting" | "chat",
+    type:
+      | "course"
+      | "exercise"
+      | "grade"
+      | "solution"
+      | "meeting"
+      | "chat"
+      | "certificate",
     titleInfo: string,
     targetId: string,
-    extraDetails: string = "", // E.g., Deadline string, or meeting time
+    extraDetails: string = "",
+    targetUserIds: string[] = [],
+    excludedUserIds: string[] = [],
   ) => {
     try {
       await supabase.functions.invoke("broadcast-notification", {
@@ -1411,15 +1507,192 @@ export const db = {
           title_info: titleInfo,
           target_id: targetId,
           extra_details: extraDetails,
+          target_user_ids: targetUserIds,
+          excluded_user_ids: excludedUserIds,
         },
       });
       return true;
     } catch (e) {
-      console.error("Broadcast failed", e);
+      //console.error("Broadcast failed", e);
       return false;
     }
   },
 
+  // ==========================
+  // CERTIFICATES & GLOBAL EXERCISES
+  // ==========================
+  generatePdfOnServer: async (htmlContent: string): Promise<string | null> => {
+    try {
+      const response = await fetch(
+        "https://church-pdf-parser.onrender.com/generate-certificate",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ html: htmlContent }),
+        },
+      );
+
+      if (!response.ok) {
+        //console.error("Server returned an error generating PDF");
+        return null;
+      }
+
+      const { pdf_base64 } = await response.json();
+
+      if (Platform.OS === "web") {
+        // Convert Base64 to Blob URL for Web Preview & Upload
+        const byteCharacters = atob(pdf_base64);
+        const byteNumbers = new Array(byteCharacters.length);
+        for (let i = 0; i < byteCharacters.length; i++) {
+          byteNumbers[i] = byteCharacters.charCodeAt(i);
+        }
+        const byteArray = new Uint8Array(byteNumbers);
+        const blob = new Blob([byteArray], { type: "application/pdf" });
+        return URL.createObjectURL(blob);
+      } else {
+        // Convert Base64 to Local File URI for Mobile
+        const fileUri = `${FileSystem.cacheDirectory}certificate_${Date.now()}.pdf`;
+        await FileSystem.writeAsStringAsync(fileUri, pdf_base64, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        return fileUri;
+      }
+    } catch (e) {
+      //console.error("Failed to generate PDF on server:", e);
+      return null;
+    }
+  },
+  // Fetches ALL exercises across ALL courses in the app domain
+  getAllExercisesForDomain: async (domain: string) => {
+    const { data, error } = await supabase
+      .from("exercises")
+      .select("*")
+      .eq("domain", domain);
+
+    if (error) {
+      // console.error("Error fetching all exercises:", error);
+      return [];
+    }
+    return data || [];
+  },
+
+  saveCertificate: async (
+    userId: string,
+    courseName: string,
+    domain: string,
+    fileUrl: string,
+  ) => {
+    // Delete older global certificate to avoid duplicates
+    await supabase
+      .from("certificates")
+      .delete()
+      .eq("user_id", userId)
+      .eq("course_name", courseName) // We will pass "Full Curriculum" here
+      .eq("domain", domain);
+
+    const { error } = await supabase.from("certificates").insert({
+      user_id: userId,
+      course_name: courseName,
+      domain,
+      file_url: fileUrl,
+    });
+
+    return !error;
+  },
+
+  getMyCertificate: async (
+    userId: string,
+    courseName: string,
+    domain: string,
+  ) => {
+    const { data } = await supabase
+      .from("certificates")
+      .select("file_url")
+      .eq("user_id", userId)
+      .eq("course_name", courseName)
+      .eq("domain", domain)
+      .maybeSingle();
+
+    return data ? data.file_url : null;
+  },
+  deleteFile: async (path: string) => {
+    try {
+      await R2.delete(path);
+      return true;
+    } catch (e) {
+      //console.error("R2 Delete Error:", e);
+      return false;
+    }
+  },
+  // Add this to your db object
+  getDomainUsersWithCerts: async (domain: string) => {
+    // 1. Only get users where role is NOT 'admin'
+    const { data: users, error: userError } = await supabase
+      .from("profiles")
+      .select("user_id, full_name, email, role")
+      .contains("domains", [domain])
+      .neq("role", "admin"); // <--- FILTER OUT ADMINS
+
+    if (userError) return [];
+
+    const { data: certs } = await supabase
+      .from("certificates")
+      .select("user_id, file_url")
+      .eq("course_name", "Full Curriculum")
+      .eq("domain", domain);
+
+    return users.map((u) => ({
+      ...u,
+      hasCert: certs?.find((c) => c.user_id === u.user_id) || null,
+    }));
+  },
+
+  // Add to your db object in supabaseClient.ts
+  getBatchSubmissions: async (exerciseIds: string[], userId: string) => {
+    const { data, error } = await supabase
+      .from("submissions")
+      .select("exercise_id, grade")
+      .in("exercise_id", exerciseIds)
+      .eq("user_id", userId);
+
+    if (error) return [];
+    return data;
+  },
+  // ==========================
+  // PROGRESS & STATS
+  // ==========================
+  getUserDomainSubmissions: async (userId: string, exerciseIds: string[]) => {
+    if (!exerciseIds || exerciseIds.length === 0) return [];
+
+    // Fetch submissions for this specific user that match the domain's exercises
+    const { data, error } = await supabase
+      .from("submissions")
+      .select("exercise_id, grade, submitted_at")
+      .eq("user_id", userId)
+      .in("exercise_id", exerciseIds);
+
+    if (error) {
+      //console.error("Error fetching user stats:", error);
+      return [];
+    }
+    return data || [];
+  },
+
+  getAllDomainSubmissions: async (exerciseIds: string[]) => {
+    if (!exerciseIds || exerciseIds.length === 0) return [];
+
+    // Fetch all submissions for these exercises across all users
+    const { data, error } = await supabase
+      .from("submissions")
+      .select("user_id, exercise_id, grade")
+      .in("exercise_id", exerciseIds);
+
+    if (error) {
+      //console.error("Error fetching domain submissions:", error);
+      return [];
+    }
+    return data || [];
+  },
   // ==========================
   // PROJECTS MANAGEMENT
   // ==========================

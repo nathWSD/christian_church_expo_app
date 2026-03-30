@@ -17,24 +17,22 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { useAuth } from "../../src/context/AuthContext";
-import { db } from "../../src/data_base/supabaseClient";
+import { db, supabase } from "../../src/data_base/supabaseClient";
 import { useTranslation } from "../../src/hooks/useTranslation";
+import { CustomAlert as Alert } from "./ui/CustomAlert";
 
 import DesktopCallUI from "./calls/DesktopCallUI";
 import MobileCallUI from "./calls/MobileCallUI";
 
-// 1. SUPPRESS THE STRICT-MODE WEBRTC REDBOX ERROR
 LogBox.ignoreLogs(["AddIceCandidate failed because the session was shut down"]);
 
 export default function ActiveCallImplementation() {
-  const { callId, callType } = useLocalSearchParams();
+  const { callId, callType, domain } = useLocalSearchParams();
   const { user } = useAuth();
   const router = useRouter();
   const routerFallback = useSmartRouter();
   const { t } = useTranslation();
-
   const { width } = useWindowDimensions();
-
   const isSmallScreen = width > 0 && width < 768;
 
   const [client, setClient] = useState<StreamVideoClient | null>(null);
@@ -48,13 +46,18 @@ export default function ActiveCallImplementation() {
   const [unreadCount, setUnreadCount] = useState(0);
   const isCleanedUp = useRef(false);
 
-  // 2. CLEANER CSS INJECTION (Forces videos to fit perfectly inside our Views)
+  // --- NEW STATES FOR EMOJIS, HANDS AND SCREEN SHARE GRANTS ---
+  const [raisedHands, setRaisedHands] = useState<string[]>([]);
+  const [emojis, setEmojis] = useState<
+    { id: string; emoji: string; user: string }[]
+  >([]);
+  const [screenShareGrants, setScreenShareGrants] = useState<string[]>([]);
+
   useEffect(() => {
     if (!document.getElementById("stream-rn-web-fix")) {
       const style = document.createElement("style");
       style.id = "stream-rn-web-fix";
       style.innerHTML = `
-        /* FIX: Use 100% instead of 100vh so mobile Safari doesn't cut off the bottom */
         html, body, #root { overflow: hidden; width: 100%; height: 100%; margin: 0; padding: 0; background: black; }
         .str-video, .str-video__theme { width: 100% !important; height: 100% !important; display: flex; flex: 1; flex-direction: column; }
         .str-video__participant-view { width: 100% !important; height: 100% !important; }
@@ -72,16 +75,102 @@ export default function ActiveCallImplementation() {
     }
   }, []);
 
-  const toggleFullscreen = () => {
-    const el = document.getElementById("video-container");
-    if (!document.fullscreenElement && el) {
-      el.requestFullscreen().catch(() => {});
-      setIsFullScreen(true);
-    } else if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-      setIsFullScreen(false);
+  const handleHangup = async () => {
+    await cleanupCall(call, client);
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    const fallbackPath = domain
+      ? `/screens/MeetingSchedulerScreen?domain=${domain}`
+      : "/screens/MeetingSchedulerScreen";
+
+    routerFallback.smartBack(fallbackPath);
+  };
+
+  const handleEndCallForEveryone = async () => {
+    try {
+      if (call) await call.endCall();
+      const { data } = await supabase
+        .from("meetings")
+        .select("id")
+        .eq("call_id", callId)
+        .single();
+      if (data?.id) {
+        await db.updateMeeting(data.id, { status: "ended" });
+      }
+    } catch (e) {
+      //console.error("Error ending call globally:", e);
+    }
+    handleHangup();
+  };
+
+  const requestHangup = () => {
+    if (user?.role !== "admin" || !call) {
+      handleHangup();
+      return;
+    }
+
+    const participants = call.state.participants;
+    const adminCount = participants.filter((p: any) => {
+      return p.custom?.role === "admin" || p.userId === user.user_id;
+    }).length;
+
+    if (adminCount > 1) {
+      Alert.alert(
+        t("leave_or_end") || "Leave or End Meeting?",
+        t("leave_or_end_desc") ||
+          "Other admins are present. Do you want to leave or end the meeting for everyone?",
+        [
+          { text: t("cancel") || "Cancel", style: "cancel" },
+          { text: t("leave_call") || "Leave Only", onPress: handleHangup },
+          {
+            text: t("end_for_all") || "End for Everyone",
+            onPress: handleEndCallForEveryone,
+            style: "destructive",
+          },
+        ],
+      );
+    } else {
+      Alert.alert(
+        t("end_meeting") || "End Meeting",
+        t("last_admin_end_desc") ||
+          "You are the last admin in the call. Leaving will end the meeting for everyone.",
+        [
+          { text: t("cancel") || "Cancel", style: "cancel" },
+          {
+            text: t("end_for_all") || "End Meeting",
+            onPress: handleEndCallForEveryone,
+            style: "destructive",
+          },
+        ],
+      );
     }
   };
+
+  useEffect(() => {
+    if (!callId) return;
+    const channel = supabase
+      .channel(`active_call_web_${callId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "meetings",
+          filter: `call_id=eq.${callId}`,
+        },
+        (payload) => {
+          if (payload.new.status === "ended") {
+            Alert.alert(
+              t("meeting_ended_desc") || "An admin has ended this meeting.",
+            );
+            handleHangup();
+          }
+        },
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [callId, call, client]);
 
   const cleanupCall = async (
     currentCall: Call | null,
@@ -97,13 +186,6 @@ export default function ActiveCallImplementation() {
     } catch (e) {}
   };
 
-  const handleHangup = async () => {
-    await cleanupCall(call, client);
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    if (router.canGoBack()) routerFallback.smartBack();
-    else routerFallback.smartBack("/");
-  };
-
   useEffect(() => {
     let isMounted = true;
     let myClient: StreamVideoClient | null = null;
@@ -113,24 +195,38 @@ export default function ActiveCallImplementation() {
       if (!user) return;
       isCleanedUp.current = false;
 
-      // --- APPLE WEBKIT CRASH FIX (The "Release" Primer) ---
-      // This forces iOS/Mac Safari to populate the hardware list,
-      // then instantly releases the camera so Stream doesn't get locked out.
       try {
-        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: true,
-            video: true,
-          });
-          stream.getTracks().forEach((track) => track.stop()); // Instantly release it!
+        if (navigator.mediaDevices) {
+          const originalEnumerate =
+            navigator.mediaDevices.enumerateDevices.bind(
+              navigator.mediaDevices,
+            );
+          navigator.mediaDevices.enumerateDevices = async () => {
+            try {
+              const devices = await originalEnumerate();
+              return devices || [];
+            } catch (e) {
+              return [];
+            }
+          };
+
+          if (navigator.mediaDevices.getUserMedia) {
+            const stream = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: true,
+            });
+            stream.getTracks().forEach((track) => track.stop());
+          }
         }
       } catch (e) {
-        //console.warn("Media permissions deferred or denied by user", e);
+        //console.warn(
+        //  "Device permissions denied by user. Joining as view-only.",
+        //);
       }
-      // -----------------------------------------------------
 
       const data = await db.getStreamToken(user.user_id, user.role);
       if (!data) return;
+      const userRole = user?.role?.toLowerCase() || "member";
 
       myClient = new StreamVideoClient({
         apiKey: data.apiKey,
@@ -138,23 +234,41 @@ export default function ActiveCallImplementation() {
           id: user.user_id,
           name: user.full_name,
           image: `https://ui-avatars.com/api/?name=${user.full_name}`,
+          custom: { role: userRole },
         },
         token: data.token,
       });
 
       myCall = myClient.call(
-        callType === "audio"
-          ? "audio_room"
-          : callType === "livestream"
-            ? "livestream"
-            : "default",
+        callType === "audio" ? "audio_room" : "default",
         callId as string,
       );
 
       if (isMounted) {
-        await myCall.join({ create: true });
-        setClient(myClient);
-        setCall(myCall);
+        try {
+          await myCall.join({ create: true });
+
+          setClient(myClient);
+          setCall(myCall);
+
+          if (user.role === "admin") {
+            setTimeout(async () => {
+              try {
+                const state = await myCall?.get();
+                if (!state?.call?.recording) {
+                  await myCall?.startRecording();
+                }
+              } catch (e) {}
+            }, 2000);
+          }
+        } catch (error: any) {
+          if (error?.message?.includes("JoinBackstage")) {
+            Alert.alert(t("meeting_not_started"), t("meeting_host_msg"));
+          } else {
+            Alert.alert(t("error"), t("meeting_connect_error"));
+          }
+          handleHangup();
+        }
       }
     };
 
@@ -167,8 +281,11 @@ export default function ActiveCallImplementation() {
 
   useEffect(() => {
     if (!call) return;
-    const unsubscribe = call.on("custom", (event: any) => {
+    const unsubscribeCustom = call.on("custom", (event: any) => {
       if (event.custom?.type === "chat") {
+        // Prevent processing our own chat event (avoids double messages & self-unread count)
+        if (event.user?.id === user?.user_id) return;
+
         const incomingId = event.custom.msgId;
         setMessages((prev) => {
           if (prev.some((m) => m.id === incomingId)) return prev;
@@ -184,8 +301,56 @@ export default function ActiveCallImplementation() {
         });
         setUnreadCount((c) => c + 1);
       }
+
+      if (event.custom?.type === "raise-hand") {
+        setRaisedHands((prev) => Array.from(new Set([...prev, event.user.id])));
+      }
+      if (event.custom?.type === "lower-hand") {
+        setRaisedHands((prev) => prev.filter((id) => id !== event.user.id));
+      }
+
+      // Screen Share Grants
+      if (event.custom?.type === "grant-screenshare") {
+        setScreenShareGrants((prev) =>
+          Array.from(new Set([...prev, event.custom.userId])),
+        );
+      }
+      if (event.custom?.type === "revoke-screenshare") {
+        setScreenShareGrants((prev) =>
+          prev.filter((id) => id !== event.custom.userId),
+        );
+      }
+
+      if (event.custom?.type === "emoji") {
+        // Prevent double emoji for the sender by ignoring our own event
+        if (event.user?.id === user?.user_id) return;
+
+        const newEmojiId = Date.now().toString() + Math.random();
+        setEmojis((prev) => [
+          ...prev,
+          {
+            id: newEmojiId,
+            emoji: event.custom.emoji,
+            user: event.user.name || "User",
+          },
+        ]);
+        setTimeout(() => {
+          setEmojis((prev) => prev.filter((e) => e.id !== newEmojiId));
+        }, 3000);
+      }
     });
-    return () => unsubscribe();
+
+    const unsubscribeEnded = call.on("call.ended", () => {
+      Alert.alert(
+        t("meeting_ended_desc") || "An admin has ended this meeting.",
+      );
+      handleHangup();
+    });
+
+    return () => {
+      unsubscribeCustom();
+      unsubscribeEnded();
+    };
   }, [call]);
 
   const sendMessage = async () => {
@@ -211,6 +376,60 @@ export default function ActiveCallImplementation() {
     } catch (e) {}
   };
 
+  const toggleHand = async () => {
+    if (!call || !user) return;
+    const isRaised = raisedHands.includes(user.user_id);
+    const type = isRaised ? "lower-hand" : "raise-hand";
+
+    if (isRaised) {
+      setRaisedHands((prev) => prev.filter((id) => id !== user.user_id));
+    } else {
+      setRaisedHands((prev) => Array.from(new Set([...prev, user.user_id])));
+    }
+    await call.sendCustomEvent({ type });
+  };
+
+  const sendEmoji = async (emojiString: string) => {
+    if (!call || !user) return;
+    const newEmojiId = Date.now().toString() + Math.random();
+    setEmojis((prev) => [
+      ...prev,
+      { id: newEmojiId, emoji: emojiString, user: user.full_name || "Me" },
+    ]);
+    setTimeout(() => {
+      setEmojis((prev) => prev.filter((e) => e.id !== newEmojiId));
+    }, 3000);
+
+    await call.sendCustomEvent({ type: "emoji", emoji: emojiString });
+  };
+
+  const toggleScreenShareGrant = async (targetUserId: string) => {
+    if (!call) return;
+    const isGranted = screenShareGrants.includes(targetUserId);
+    const type = isGranted ? "revoke-screenshare" : "grant-screenshare";
+
+    if (isGranted) {
+      setScreenShareGrants((prev) => prev.filter((id) => id !== targetUserId));
+    } else {
+      setScreenShareGrants((prev) =>
+        Array.from(new Set([...prev, targetUserId])),
+      );
+    }
+
+    await call.sendCustomEvent({ type, userId: targetUserId });
+  };
+
+  const toggleFullscreen = () => {
+    const el = document.getElementById("video-container");
+    if (!document.fullscreenElement && el) {
+      el.requestFullscreen().catch(() => {});
+      setIsFullScreen(true);
+    } else if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      setIsFullScreen(false);
+    }
+  };
+
   if (!client || !call) {
     return (
       <View
@@ -231,7 +450,7 @@ export default function ActiveCallImplementation() {
 
   const uiProps = {
     callType: callType as string,
-    handleHangup,
+    handleHangup: requestHangup,
     messages,
     chatText,
     setChatText,
@@ -240,6 +459,12 @@ export default function ActiveCallImplementation() {
     resetUnread: () => setUnreadCount(0),
     toggleFullscreen,
     isFullScreen,
+    raisedHands,
+    toggleHand,
+    emojis,
+    sendEmoji,
+    screenShareGrants,
+    toggleScreenShareGrant,
   };
 
   return (

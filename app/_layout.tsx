@@ -24,7 +24,7 @@ import {
   ProgressBar,
   Text,
 } from "react-native-paper";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { CustomAlertComponent } from "../src/components/ui/CustomAlertComponent";
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
 import { db } from "../src/data_base/supabaseClient";
@@ -489,8 +489,9 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
   }
 
   return (
-    <View
-      style={{ flex: 1 }}
+    <SafeAreaView
+      edges={["top", "bottom", "left", "right"]}
+      style={{ flex: 1, backgroundColor: theme.colors.background }}
       {...(Platform.OS !== "web" ? panResponder.panHandlers : {})}
     >
       <Stack screenOptions={{ headerShown: false }}>
@@ -529,7 +530,7 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
           options={{ title: t("layout_meetings") }}
         />
       </Stack>
-    </View>
+    </SafeAreaView>
   );
 }
 

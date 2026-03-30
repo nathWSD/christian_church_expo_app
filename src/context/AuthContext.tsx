@@ -2,8 +2,13 @@ import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { Platform } from "react-native";
+import { LogBox, Platform } from "react-native";
 import { db, supabase } from "../data_base/supabaseClient";
+
+LogBox.ignoreLogs([
+  "AuthApiError: Invalid Refresh Token",
+  "Refresh Token Not Found",
+]);
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -79,7 +84,7 @@ async function registerForPushNotificationsAsync(userId: string) {
       }
     }
   } catch (error) {
-    console.log("Push token error", error);
+    //console.log("Push token error", error);
   }
 }
 
@@ -113,7 +118,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     const {
       data: { subscription: authListener },
     } = supabase.auth.onAuthStateChange((event, session) => {
-      console.log("Auth Event Fired:", event);
+      //console.log("Auth Event Fired:", event);
 
       if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
         // CRITICAL FIX: Do NOT 'await' here.

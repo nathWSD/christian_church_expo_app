@@ -735,7 +735,7 @@ export default function ExerciseDashboard(props: any) {
         )}
 
         {/* ========================================== */}
-        {/* --- SOLUTION SECTION (NOW VISIBLE) ---     */}
+        {/* --- SOLUTION SECTION (NOW SECURED) ---     */}
         {/* ========================================== */}
         {activeExercise.solution_type === "mixed" &&
           activeExercise.solution_content && (
@@ -776,120 +776,152 @@ export default function ExerciseDashboard(props: any) {
                 const expDate = activeExercise.solution_expires_at
                   ? new Date(activeExercise.solution_expires_at)
                   : null;
-
                 const isAvailable = now >= availDate;
                 const isExpired = expDate && now > expDate;
-                const canView = isAdmin || (isAvailable && !isExpired);
 
-                if (!canView) {
-                  // --- 1. STUDENT PENDING VIEW: SOLUTION UPLOADED BUT NOT YET TIME ---
-                  if (!isAvailable) {
-                    return (
-                      <View
+                // --- NEW: ACCESS CONTROL CHECKS ---
+                const hasSubmitted = mySubmissions.length > 0;
+
+                let excludedUsersList: any[] = [];
+                try {
+                  if (typeof activeExercise.excluded_users === "string") {
+                    excludedUsersList = JSON.parse(
+                      activeExercise.excluded_users,
+                    );
+                  } else if (Array.isArray(activeExercise.excluded_users)) {
+                    excludedUsersList = activeExercise.excluded_users;
+                  }
+                } catch (e) {}
+
+                const isSpecificallyExcluded = excludedUsersList.some(
+                  (u) => u.user_id === user?.user_id,
+                );
+                const isExcludedByNonSubmission =
+                  activeExercise.exclude_non_submitters && !hasSubmitted;
+
+                // Final Access Boolean
+                const hasAccessRight =
+                  isAdmin ||
+                  (!isSpecificallyExcluded && !isExcludedByNonSubmission);
+
+                // --- 1. STUDENT BLOCKED BY ACCESS RULES ---
+                if (!hasAccessRight) {
+                  return (
+                    <View
+                      style={{
+                        backgroundColor: "#fff5f5",
+                        padding: 15,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: "#fed7d7",
+                      }}
+                    >
+                      <Text
                         style={{
-                          backgroundColor: "#ebf8ff",
-                          padding: 15,
-                          borderRadius: 8,
-                          borderWidth: 1,
-                          borderColor: "#bee3f8",
+                          color: "#c53030",
+                          fontWeight: "bold",
+                          fontSize: 15,
                         }}
                       >
-                        <View
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            marginBottom: 5,
-                          }}
-                        >
-                          <MaterialCommunityIcons
-                            name="clock-fast"
-                            size={20}
-                            color="#2b6cb0"
-                          />
-                          <Text
-                            style={{
-                              color: "#2b6cb0",
-                              fontWeight: "bold",
-                              fontSize: 16,
-                              marginLeft: 8,
-                            }}
-                          >
-                            {t("solution_uploaded") || "Solution Uploaded"}
-                          </Text>
-                        </View>
-
-                        <Text style={{ color: "#2c5282", lineHeight: 22 }}>
-                          {t("solution_pending_message") ||
-                            "The teacher has uploaded a solution. It will be available from"}
-                          :{" "}
-                          <Text style={{ fontWeight: "bold" }}>
-                            {availDate.toLocaleDateString()}{" "}
-                            {availDate.toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}
-                          </Text>
-                          .
-                        </Text>
-
-                        {/* --- NEW: ADDED CLOSURE DATE INFO --- */}
-                        {expDate && (
-                          <Text
-                            style={{
-                              color: "#c53030",
-                              marginTop: 8,
-                              fontWeight: "500",
-                            }}
-                          >
-                            <MaterialCommunityIcons
-                              name="calendar-clock"
-                              size={14}
-                            />{" "}
-                            {t("note_will_close_on") ||
-                              "Note: Access will close on"}
-                            :{" "}
-                            <Text style={{ fontWeight: "bold" }}>
-                              {expDate.toLocaleDateString()}{" "}
-                              {expDate.toLocaleTimeString([], {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
-                            </Text>
-                            .
-                          </Text>
-                        )}
-                      </View>
-                    );
-                  }
-
-                  // --- 2. STUDENT EXPIRED VIEW: VIEWING PERIOD OVER ---
-                  if (isExpired) {
-                    return (
-                      <View
+                        <MaterialCommunityIcons name="shield-lock" size={18} />{" "}
+                        {t("access_denied") || "Access Denied"}
+                      </Text>
+                      <Text
                         style={{
-                          backgroundColor: "#fff5f5",
-                          padding: 15,
-                          borderRadius: 8,
-                          borderWidth: 1,
-                          borderColor: "#fed7d7",
+                          color: "#9b2c2c",
+                          marginTop: 5,
+                          lineHeight: 20,
                         }}
                       >
-                        <Text style={{ color: "#c53030", fontWeight: "bold" }}>
-                          <MaterialCommunityIcons
-                            name="clock-alert-outline"
-                            size={16}
-                          />{" "}
-                          {t("sol_period_end")}
-                        </Text>
-                        <Text style={{ color: "#9b2c2c", marginTop: 5 }}>
-                          {t("sol_close_on")} {expDate.toLocaleString()}.
-                        </Text>
-                      </View>
-                    );
-                  }
+                        {isExcludedByNonSubmission
+                          ? t("must_submit_to_view") ||
+                            "You must submit your exercise to unlock the solution."
+                          : t("instructor_restricted") ||
+                            "The instructor has restricted your access to this solution."}
+                      </Text>
+                    </View>
+                  );
                 }
 
-                // --- 3. ACTIVE VIEW (ADMIN OR AVAILABLE TO STUDENT) ---
+                // --- 2. STUDENT PENDING VIEW: SOLUTION UPLOADED BUT NOT YET TIME ---
+                if (!isAdmin && !isAvailable) {
+                  return (
+                    <View
+                      style={{
+                        backgroundColor: "#ebf8ff",
+                        padding: 15,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: "#bee3f8",
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          marginBottom: 5,
+                        }}
+                      >
+                        <MaterialCommunityIcons
+                          name="clock-fast"
+                          size={20}
+                          color="#2b6cb0"
+                        />
+                        <Text
+                          style={{
+                            color: "#2b6cb0",
+                            fontWeight: "bold",
+                            fontSize: 16,
+                            marginLeft: 8,
+                          }}
+                        >
+                          {t("solution_uploaded") || "Solution Uploaded"}
+                        </Text>
+                      </View>
+                      <Text style={{ color: "#2c5282", lineHeight: 22 }}>
+                        {t("solution_pending_message") ||
+                          "The teacher has uploaded a solution. It will be available from"}
+                        :{" "}
+                        <Text style={{ fontWeight: "bold" }}>
+                          {availDate.toLocaleDateString()}{" "}
+                          {availDate.toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </Text>
+                        .
+                      </Text>
+                    </View>
+                  );
+                }
+
+                // --- 3. STUDENT EXPIRED VIEW: VIEWING PERIOD OVER ---
+                if (!isAdmin && isExpired) {
+                  return (
+                    <View
+                      style={{
+                        backgroundColor: "#fff5f5",
+                        padding: 15,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: "#fed7d7",
+                      }}
+                    >
+                      <Text style={{ color: "#c53030", fontWeight: "bold" }}>
+                        <MaterialCommunityIcons
+                          name="clock-alert-outline"
+                          size={16}
+                        />{" "}
+                        {t("sol_period_end")}
+                      </Text>
+                      <Text style={{ color: "#9b2c2c", marginTop: 5 }}>
+                        {t("sol_close_on")} {expDate.toLocaleString()}.
+                      </Text>
+                    </View>
+                  );
+                }
+
+                // --- 4. ACTIVE VIEW (ADMIN OR AVAILABLE TO STUDENT) ---
                 let items = [];
                 try {
                   items = JSON.parse(activeExercise.solution_content);
@@ -897,7 +929,6 @@ export default function ExerciseDashboard(props: any) {
 
                 return (
                   <View>
-                    {/* Date Context Banner */}
                     <View
                       style={{
                         backgroundColor: "rgba(255,255,255,0.6)",
@@ -916,7 +947,6 @@ export default function ExerciseDashboard(props: any) {
                       )}
                     </View>
 
-                    {/* Render Actual Files/Text */}
                     {items.map((item: any, i: number) => {
                       if (item.type === "text") {
                         return (

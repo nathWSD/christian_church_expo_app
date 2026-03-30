@@ -47,7 +47,7 @@ export function useSecureUrl(path: string | null) {
           setUrl(signedUrl);
         }
       } catch (e) {
-        console.error("Error signing URL:", e);
+        //console.error("Error signing URL:", e);
         if (isMounted) setError(true);
       } finally {
         if (isMounted) setLoading(false);

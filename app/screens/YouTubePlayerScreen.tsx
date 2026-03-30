@@ -87,7 +87,7 @@ export default function YouTubePlayerScreen() {
           combined.filter((v: VideoItem) => v.id !== currentVideoId),
         );
       } catch (e) {
-        console.error(e);
+        //console.error(e);
       } finally {
         setLoadingRelated(false);
       }

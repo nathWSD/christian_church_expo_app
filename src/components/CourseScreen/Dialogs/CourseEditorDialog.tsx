@@ -24,10 +24,19 @@ export default function CourseEditorDialog(props: any) {
     editingCourseName,
     newCourseName,
     setNewCourseName,
+
+    // Expiry Props
     enableExpiry,
     setEnableExpiry,
     expiryDate,
     setExpiryDate,
+
+    // Visibility Props
+    enableVisibility,
+    setEnableVisibility,
+    visibilityDate,
+    setVisibilityDate,
+
     tempFiles,
     setTempFiles,
     confirmRemoveFile,
@@ -44,7 +53,6 @@ export default function CourseEditorDialog(props: any) {
     null,
   );
 
-  // --- NEW: YouTube Input States ---
   const [ytUrl, setYtUrl] = useState("");
   const [ytTitle, setYtTitle] = useState("");
 
@@ -58,15 +66,25 @@ export default function CourseEditorDialog(props: any) {
     const updated = [...tempFiles];
     updated[index].expiresAt = null;
     setTempFiles(updated);
-    setExpandedFileIndex(null);
   };
 
-  // --- NEW: Add YouTube Video to List ---
+  const handleUpdateFileVisibleDate = (index: number, newDate: Date) => {
+    const updated = [...tempFiles];
+    updated[index].visibleFrom = newDate.toISOString();
+    setTempFiles(updated);
+  };
+
+  const handleClearFileVisibleDate = (index: number) => {
+    const updated = [...tempFiles];
+    updated[index].visibleFrom = null;
+    setTempFiles(updated);
+  };
+
   const handleAddYouTube = () => {
     if (!ytUrl.trim() || !ytTitle.trim()) {
       Alert.alert(
         t("error") || "Error",
-        t("name_required") || "Please provide both a Title and a URL.",
+        t("title_url_required") || "Please provide both a Title and a URL.",
       );
       return;
     }
@@ -76,7 +94,8 @@ export default function CourseEditorDialog(props: any) {
       name: ytTitle.trim(),
       type: "youtube",
       isExisting: false,
-      expiresAt: null,
+      expiresAt: enableExpiry ? expiryDate.toISOString() : null,
+      visibleFrom: enableVisibility ? visibilityDate.toISOString() : null,
     };
     setTempFiles([...tempFiles, newYtFile]);
     setYtUrl("");
@@ -112,7 +131,83 @@ export default function CourseEditorDialog(props: any) {
               style={{ marginBottom: 15 }}
             />
 
-            {/* GLOBAL EXPIRY SETTINGS (Same as before) */}
+            {/* --- GLOBAL VISIBILITY SETTINGS --- */}
+            <Surface
+              style={{
+                padding: 10,
+                borderRadius: 8,
+                backgroundColor: theme.colors.elevation.level1,
+                marginBottom: 10,
+              }}
+              elevation={1}
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    flex: 1,
+                  }}
+                >
+                  <MaterialCommunityIcons
+                    name={enableVisibility ? "eye-check" : "eye-off"}
+                    size={24}
+                    color={theme.colors.primary}
+                    style={{ marginRight: 10 }}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text variant="labelLarge">
+                      {t("global_course_visibility") || "Global Visible From"}
+                    </Text>
+                    <Text variant="bodySmall" style={{ color: "gray" }}>
+                      {enableVisibility
+                        ? t("overrides_individual_files") ||
+                          "Overrides individual file dates"
+                        : t("use_individual_file_dates") ||
+                          "Use individual file dates"}
+                    </Text>
+                  </View>
+                </View>
+                <Switch
+                  value={enableVisibility}
+                  onValueChange={setEnableVisibility}
+                  color={theme.colors.primary}
+                />
+              </View>
+
+              {enableVisibility && (
+                <View
+                  style={{
+                    marginTop: 10,
+                    paddingTop: 10,
+                    borderTopWidth: 1,
+                    borderColor: "#eee",
+                    gap: 10,
+                  }}
+                >
+                  <PlatformDatePicker
+                    label={t("visible_from_day") || "Visible From Day"}
+                    value={visibilityDate}
+                    mode="date"
+                    onChange={setVisibilityDate}
+                  />
+                  <PlatformDatePicker
+                    label={t("visible_at_time") || "Visible At Time"}
+                    value={visibilityDate}
+                    mode="time"
+                    onChange={setVisibilityDate}
+                  />
+                </View>
+              )}
+            </Surface>
+
+            {/* --- GLOBAL EXPIRY SETTINGS --- */}
             <Surface
               style={{
                 padding: 10,
@@ -137,7 +232,7 @@ export default function CourseEditorDialog(props: any) {
                   }}
                 >
                   <MaterialCommunityIcons
-                    name={enableExpiry ? "clock-alert" : "eye"}
+                    name={enableExpiry ? "clock-alert" : "clock-outline"}
                     size={24}
                     color={theme.colors.primary}
                     style={{ marginRight: 10 }}
@@ -192,7 +287,7 @@ export default function CourseEditorDialog(props: any) {
               {t("files_to_upload")}:
             </Text>
 
-            {/* FILE LIST */}
+            {/* --- FILE LIST --- */}
             <Surface
               style={{
                 backgroundColor: "#f5f5f5",
@@ -211,15 +306,15 @@ export default function CourseEditorDialog(props: any) {
               )}
 
               {tempFiles.map((f: any, i: number) => {
-                const hasIndividualDate = !!f.expiresAt;
+                const hasIndividualExpiryDate = !!f.expiresAt;
+                const hasIndividualVisibleDate = !!f.visibleFrom;
                 const isExpanded = expandedFileIndex === i;
 
-                // Determine icon based on type
                 let fileIcon = "file";
                 if (f.type === "pdf") fileIcon = "file-pdf-box";
                 else if (f.type === "video") fileIcon = "video";
                 else if (f.type === "audio") fileIcon = "file-music";
-                else if (f.type === "youtube") fileIcon = "youtube"; // YouTube Icon
+                else if (f.type === "youtube") fileIcon = "youtube";
 
                 return (
                   <View
@@ -255,6 +350,42 @@ export default function CourseEditorDialog(props: any) {
                           {f.title}
                         </Text>
 
+                        {/* Visibility Status Label */}
+                        {enableVisibility ? (
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              color: "gray",
+                              marginTop: 2,
+                            }}
+                          >
+                            {t("global_visibility_active") ||
+                              "Global Visibility Active"}
+                          </Text>
+                        ) : hasIndividualVisibleDate ? (
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              color: theme.colors.primary,
+                              marginTop: 2,
+                            }}
+                          >
+                            {t("visible_from") || "Visible From"}:{" "}
+                            {new Date(f.visibleFrom).toLocaleString()}
+                          </Text>
+                        ) : (
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              color: "green",
+                              marginTop: 2,
+                            }}
+                          >
+                            {t("visible_immediately") || "Visible Immediately"}
+                          </Text>
+                        )}
+
+                        {/* Expiry Status Label */}
                         {enableExpiry ? (
                           <Text
                             style={{
@@ -266,7 +397,7 @@ export default function CourseEditorDialog(props: any) {
                             {t("global_expiry_active") ||
                               "Global Expiry Active"}
                           </Text>
-                        ) : hasIndividualDate ? (
+                        ) : hasIndividualExpiryDate ? (
                           <Text
                             style={{
                               fontSize: 11,
@@ -285,15 +416,15 @@ export default function CourseEditorDialog(props: any) {
                               marginTop: 2,
                             }}
                           >
-                            {t("visible_indefinitely")}
+                            {t("no_expiry") || "No Expiry"}
                           </Text>
                         )}
                       </View>
 
-                      {!enableExpiry && (
+                      {(!enableExpiry || !enableVisibility) && (
                         <IconButton
                           icon={
-                            hasIndividualDate
+                            hasIndividualExpiryDate || hasIndividualVisibleDate
                               ? "calendar-edit"
                               : "calendar-plus"
                           }
@@ -314,8 +445,8 @@ export default function CourseEditorDialog(props: any) {
                       />
                     </View>
 
-                    {/* Expandable Date Picker */}
-                    {isExpanded && !enableExpiry && (
+                    {/* Expandable Date Pickers for Individual File */}
+                    {isExpanded && (!enableExpiry || !enableVisibility) && (
                       <View
                         style={{
                           marginTop: 10,
@@ -329,28 +460,95 @@ export default function CourseEditorDialog(props: any) {
                         <Text
                           variant="labelMedium"
                           style={{
-                            marginBottom: 5,
+                            marginBottom: 10,
                             color: theme.colors.primary,
                           }}
                         >
-                          {t("set_expiry_for") || "Set expiry for"}: {f.title}
+                          {t("date_settings_for") || "Date settings for"}:{" "}
+                          {f.title}
                         </Text>
-                        <PlatformDatePicker
-                          label={t("expires_on_day")}
-                          value={
-                            f.expiresAt ? new Date(f.expiresAt) : new Date()
-                          }
-                          mode="date"
-                          onChange={(date) => handleUpdateFileDate(i, date)}
-                        />
-                        <PlatformDatePicker
-                          label={t("expires_at_time")}
-                          value={
-                            f.expiresAt ? new Date(f.expiresAt) : new Date()
-                          }
-                          mode="time"
-                          onChange={(date) => handleUpdateFileDate(i, date)}
-                        />
+
+                        {!enableVisibility && (
+                          <View style={{ marginBottom: 15 }}>
+                            <Text
+                              variant="bodySmall"
+                              style={{ fontWeight: "bold", marginBottom: 5 }}
+                            >
+                              {t("visible_from") || "Visible From"}:
+                            </Text>
+                            <PlatformDatePicker
+                              label={t("visible_from_day") || "Start Date"}
+                              value={
+                                f.visibleFrom
+                                  ? new Date(f.visibleFrom)
+                                  : new Date()
+                              }
+                              mode="date"
+                              onChange={(date) =>
+                                handleUpdateFileVisibleDate(i, date)
+                              }
+                            />
+                            <PlatformDatePicker
+                              label={t("visible_at_time") || "Start Time"}
+                              value={
+                                f.visibleFrom
+                                  ? new Date(f.visibleFrom)
+                                  : new Date()
+                              }
+                              mode="time"
+                              onChange={(date) =>
+                                handleUpdateFileVisibleDate(i, date)
+                              }
+                            />
+                            {hasIndividualVisibleDate && (
+                              <Button
+                                mode="text"
+                                textColor="red"
+                                onPress={() => handleClearFileVisibleDate(i)}
+                              >
+                                {t("clear_start_date") ||
+                                  "Clear Visibility Date"}
+                              </Button>
+                            )}
+                          </View>
+                        )}
+
+                        {!enableExpiry && (
+                          <View>
+                            <Text
+                              variant="bodySmall"
+                              style={{ fontWeight: "bold", marginBottom: 5 }}
+                            >
+                              {t("expires_at") || "Expires At"}:
+                            </Text>
+                            <PlatformDatePicker
+                              label={t("expires_on_day")}
+                              value={
+                                f.expiresAt ? new Date(f.expiresAt) : new Date()
+                              }
+                              mode="date"
+                              onChange={(date) => handleUpdateFileDate(i, date)}
+                            />
+                            <PlatformDatePicker
+                              label={t("expires_at_time")}
+                              value={
+                                f.expiresAt ? new Date(f.expiresAt) : new Date()
+                              }
+                              mode="time"
+                              onChange={(date) => handleUpdateFileDate(i, date)}
+                            />
+                            {hasIndividualExpiryDate && (
+                              <Button
+                                mode="text"
+                                textColor="red"
+                                onPress={() => handleClearFileDate(i)}
+                              >
+                                {t("clear_expiry_date") || "Clear Expiry Date"}
+                              </Button>
+                            )}
+                          </View>
+                        )}
+
                         <View
                           style={{
                             flexDirection: "row",
@@ -358,15 +556,6 @@ export default function CourseEditorDialog(props: any) {
                             marginTop: 10,
                           }}
                         >
-                          {hasIndividualDate && (
-                            <Button
-                              mode="text"
-                              textColor="red"
-                              onPress={() => handleClearFileDate(i)}
-                            >
-                              {t("clear_date") || "Clear Date"}
-                            </Button>
-                          )}
                           <Button
                             mode="contained"
                             onPress={() => setExpandedFileIndex(null)}
@@ -381,7 +570,6 @@ export default function CourseEditorDialog(props: any) {
               })}
             </Surface>
 
-            {/* --- NEW: Add File & YouTube Action Buttons --- */}
             <View style={{ gap: 10 }}>
               <Button
                 mode="outlined"

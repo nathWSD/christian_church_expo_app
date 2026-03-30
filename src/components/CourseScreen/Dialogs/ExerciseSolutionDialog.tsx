@@ -1,11 +1,14 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
 import React, { useEffect, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { Dimensions, ScrollView, View } from "react-native";
 import {
   Button,
+  Chip,
   Dialog,
+  Divider,
   IconButton,
+  List,
   Portal,
   ProgressBar,
   Surface,
@@ -15,6 +18,9 @@ import {
 } from "react-native-paper";
 import { CustomAlert as Alert } from "../../ui/CustomAlert";
 import PlatformDatePicker from "../PlatformDatePicker";
+
+// Import your db to handle user searching directly in the dialog
+import { db } from "../../../data_base/supabaseClient";
 
 export default function ExerciseSolutionDialog(props: any) {
   const {
@@ -38,14 +44,20 @@ export default function ExerciseSolutionDialog(props: any) {
   const [enableExpiry, setEnableExpiry] = useState(false);
   const [expiryDate, setExpiryDate] = useState(new Date());
 
+  // --- NEW: Access Control States ---
+  const [excludeNonSubmitters, setExcludeNonSubmitters] = useState(false);
+  const [excludedUsers, setExcludedUsers] = useState<any[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<any[]>([]);
+
   useEffect(() => {
     if (activeExercise && activeExercise.deadline && visible) {
       const deadline = new Date(activeExercise.deadline);
-      setAvailableDate(new Date(deadline.getTime() + 60 * 60 * 1000)); // Default: 1 hour after deadline
+      setAvailableDate(new Date(deadline.getTime() + 60 * 60 * 1000));
       setEnableExpiry(false);
-      setExpiryDate(new Date(deadline.getTime() + 7 * 24 * 60 * 60 * 1000)); // Default expiry: 7 days later
+      setExpiryDate(new Date(deadline.getTime() + 7 * 24 * 60 * 60 * 1000));
 
-      // Load existing items if they exist
+      // Load existing items
       if (
         activeExercise.solution_type === "mixed" &&
         activeExercise.solution_content
@@ -64,14 +76,48 @@ export default function ExerciseSolutionDialog(props: any) {
         setItems([]);
       }
 
+      // Load Dates
       if (activeExercise.solution_available_at)
         setAvailableDate(new Date(activeExercise.solution_available_at));
       if (activeExercise.solution_expires_at) {
         setEnableExpiry(true);
         setExpiryDate(new Date(activeExercise.solution_expires_at));
       }
+
+      // --- NEW: Load Access Control ---
+      setExcludeNonSubmitters(activeExercise.exclude_non_submitters || false);
+      setExcludedUsers(activeExercise.excluded_users || []);
+      setSearchQuery("");
+      setSearchResults([]);
     }
   }, [activeExercise, visible]);
+
+  // --- NEW: Access Control Handlers ---
+  const handleSearch = async (text: string) => {
+    setSearchQuery(text);
+    if (text.length > 2) {
+      const results = await db.searchUsers(text);
+      setSearchResults(results);
+    } else {
+      setSearchResults([]);
+    }
+  };
+
+  const handleAddExcludedUser = (user: any) => {
+    if (!excludedUsers.find((u) => u.user_id === user.user_id)) {
+      setExcludedUsers([
+        ...excludedUsers,
+        { user_id: user.user_id, full_name: user.full_name },
+      ]);
+    }
+    setSearchQuery("");
+    setSearchResults([]);
+  };
+
+  const handleRemoveExcludedUser = (userId: string) => {
+    setExcludedUsers(excludedUsers.filter((u) => u.user_id !== userId));
+  };
+  // ------------------------------------
 
   const addTextItem = () => {
     setItems([
@@ -100,6 +146,7 @@ export default function ExerciseSolutionDialog(props: any) {
       ],
     );
   };
+
   const pickFiles = async () => {
     const result = await DocumentPicker.getDocumentAsync({
       type: ["*/*"],
@@ -147,19 +194,35 @@ export default function ExerciseSolutionDialog(props: any) {
     if (!activeExercise) return;
     const deadline = new Date(activeExercise.deadline);
     if (availableDate <= deadline) {
-      Alert.alert(t("error") || "Error", t("error_date_a"));
+      Alert.alert(
+        t("error") || "Error",
+        t("error_date_a") || "Solution cannot be available before deadline.",
+      );
       return;
     }
     if (enableExpiry && expiryDate <= availableDate) {
-      Alert.alert(t("error") || "Error", t("error_date_c"));
+      Alert.alert(
+        t("error") || "Error",
+        t("error_date_c") || "Expiry must be after available date.",
+      );
       return;
     }
     if (items.length === 0) {
-      Alert.alert(t("error") || "Error", t("error_none"));
+      Alert.alert(
+        t("error") || "Error",
+        t("error_none") || "Please add at least one item.",
+      );
       return;
     }
 
-    onSaveSolution(items, availableDate, enableExpiry ? expiryDate : null);
+    // --- UPDATED: Passing the exclusion arrays back to the parent ---
+    onSaveSolution(
+      items,
+      availableDate,
+      enableExpiry ? expiryDate : null,
+      excludeNonSubmitters,
+      excludedUsers,
+    );
   };
 
   if (!activeExercise) return null;
@@ -269,7 +332,117 @@ export default function ExerciseSolutionDialog(props: any) {
 
             <Divider style={{ marginVertical: 20 }} />
 
-            {/* DATES */}
+            {/* ACCESS CONTROL SECTION */}
+            <Text
+              variant="titleMedium"
+              style={{ fontWeight: "bold", marginBottom: 10 }}
+            >
+              <MaterialCommunityIcons name="shield-lock-outline" size={18} />{" "}
+              {t("access_control") || "Access Control"}
+            </Text>
+
+            <Surface
+              style={{
+                padding: 15,
+                borderRadius: 8,
+                backgroundColor: "#fff5f5",
+                borderWidth: 1,
+                borderColor: "#ffebee",
+                marginBottom: 20,
+              }}
+              elevation={0}
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: 15,
+                }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontWeight: "bold" }}>
+                    {t("exclude_non_submitters") || "Exclude Non-Submitters"}
+                  </Text>
+                  <Text variant="bodySmall" style={{ color: "gray" }}>
+                    {t("exclude_non_submitters_desc") ||
+                      "Only students who submitted can view this solution."}
+                  </Text>
+                </View>
+                <Switch
+                  value={excludeNonSubmitters}
+                  onValueChange={setExcludeNonSubmitters}
+                  color="red"
+                  disabled={isUploading}
+                />
+              </View>
+
+              <Divider style={{ marginBottom: 15 }} />
+
+              <Text style={{ fontWeight: "bold", marginBottom: 5 }}>
+                {t("exclude_specific_students") || "Exclude Specific Students"}
+              </Text>
+              <TextInput
+                label={t("search_name") || "Search student name..."}
+                value={searchQuery}
+                onChangeText={handleSearch}
+                mode="outlined"
+                dense
+                disabled={isUploading}
+                right={<TextInput.Icon icon="magnify" />}
+                style={{ backgroundColor: "white", marginBottom: 5 }}
+              />
+
+              {searchResults.length > 0 && (
+                <Surface
+                  style={{
+                    maxHeight: 150,
+                    elevation: 3,
+                    borderRadius: 5,
+                    marginBottom: 10,
+                  }}
+                >
+                  <ScrollView nestedScrollEnabled>
+                    {searchResults.map((user) => (
+                      <List.Item
+                        key={user.user_id}
+                        title={user.full_name}
+                        onPress={() => handleAddExcludedUser(user)}
+                        left={(props) => (
+                          <List.Icon {...props} icon="account-cancel" />
+                        )}
+                      />
+                    ))}
+                  </ScrollView>
+                </Surface>
+              )}
+
+              {excludedUsers.length > 0 && (
+                <View
+                  style={{
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    gap: 5,
+                    marginTop: 10,
+                  }}
+                >
+                  {excludedUsers.map((user) => (
+                    <Chip
+                      key={user.user_id}
+                      onClose={() => handleRemoveExcludedUser(user.user_id)}
+                      disabled={isUploading}
+                      style={{ backgroundColor: "#ffcdd2" }}
+                    >
+                      {user.full_name}
+                    </Chip>
+                  ))}
+                </View>
+              )}
+            </Surface>
+
+            <Divider style={{ marginVertical: 10 }} />
+
+            {/* DATES SECTION */}
             <View style={{ gap: 10 }}>
               <Text variant="titleSmall" style={{ fontWeight: "bold" }}>
                 {t("avaliable_from")}
@@ -353,13 +526,14 @@ export default function ExerciseSolutionDialog(props: any) {
             )}
           </ScrollView>
         </Dialog.ScrollArea>
+
         <Dialog.Actions>
           {activeExercise.solution_type && (
             <Button
               onPress={handleDeleteConfirm}
               disabled={isUploading}
               textColor="red"
-              style={{ marginRight: "auto" }} // Pushes it to the left side
+              style={{ marginRight: "auto" }}
               icon="delete"
             >
               {t("delete")}
@@ -381,9 +555,3 @@ export default function ExerciseSolutionDialog(props: any) {
     </Portal>
   );
 }
-
-// Quick helper import at the top of the file
-import { Dimensions } from "react-native";
-
-import { Divider } from "react-native-paper";
-

@@ -3,7 +3,6 @@ import { writeAll } from "https://deno.land/std@0.168.0/streams/conversion.ts";
 import { SmtpClient } from "https://deno.land/x/smtp/mod.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-// Fix for Deno 2.0 / Supabase Update
 if (typeof Deno.writeAll !== "function") {
   (Deno as any).writeAll = writeAll;
 }
@@ -16,44 +15,32 @@ const corsHeaders = {
 const WEB_BASE_URL = "https://christian-church.netlify.app"; 
 const APP_SCHEME = "christianchurch://"; 
 const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY');
-const LOGO_URL = "https://jeovmbwirpuwlahakuty.supabase.co/storage/v1/object/public/christian_church_org_material/logos/icon.png";
+const LOGO_URL = "https://jeovmbwirpuwlahakuty.supabase.co/storage/v1/object/public/christian_church_org_material/logos/icon_.png";
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
 
   try {
     const payload = await req.json();
-    const { domain, sender_id, type, title_info, target_id, extra_details } = payload;
+    // --- NEW: Added target_user_ids and excluded_user_ids ---
+    const { domain, sender_id, type, title_info, target_id, extra_details, target_user_ids, excluded_user_ids } = payload;
     
-    console.log(`[Notification] Type: ${type}, Domain: ${domain}, Targets: ${extra_details}`);
+    console.log(`[Notification] Type: ${type}, Domain: ${domain}`);
 
     const supabaseClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SERVICE_ROLE_KEY')!);
 
-    // Fetch users - Added 'role' to selection for filtering
     const { data: users, error: userError } = await supabaseClient
       .from('profiles')
-      .select('email, push_token, full_name, role')
+      .select('user_id, email, push_token, full_name, role') // <-- Added user_id to selection
       .contains('domains', [domain])
       .neq('user_id', sender_id);
 
-    if (userError) {
-      console.error("Database error fetching users:", userError);
-      return new Response(JSON.stringify({ error: "DB Error" }), { status: 500, headers: corsHeaders });
-    }
+    if (userError) return new Response(JSON.stringify({ error: "DB Error" }), { status: 500, headers: corsHeaders });
+    if (!users || users.length === 0) return new Response(JSON.stringify({ message: "No recipients" }), { headers: corsHeaders });
 
-    if (!users || users.length === 0) {
-      console.log("No recipients found in this domain (excluding sender).");
-      return new Response(JSON.stringify({ message: "No recipients" }), { headers: corsHeaders });
-    }
-
-    // Determine target roles (for Chat Audience logic)
     let allowedRoles = ["admin", "member"];
     if (type === 'chat' && extra_details) {
-      try {
-        allowedRoles = JSON.parse(extra_details);
-      } catch (e) {
-        console.log("Could not parse extra_details for roles, defaulting to all.");
-      }
+      try { allowedRoles = JSON.parse(extra_details); } catch (e) {}
     }
 
     const templates: any = {
@@ -62,15 +49,24 @@ serve(async (req) => {
       grade: { subject: `⭐ Grade Posted`, titleEn: `Submission graded:`, titleFr: `Soumission notée :`, bodyEn: title_info, bodyFr: title_info },
       solution: { subject: `✅ Solution Available`, titleEn: `Solution visible for:`, titleFr: `Solution visible pour :`, bodyEn: title_info, bodyFr: title_info },
       meeting: { subject: `📅 New Meeting`, titleEn: `Meeting scheduled:`, titleFr: `Réunion programmée :`, bodyEn: title_info, bodyFr: title_info },
-      chat: { subject: `💬 New Message`, titleEn: `New message:`, titleFr: `Nouveau message :`, bodyEn: title_info, bodyFr: title_info }
+      chat: { subject: `💬 New Message`, titleEn: `New message:`, titleFr: `Nouveau message :`, bodyEn: title_info, bodyFr: title_info },
+      certificate: { subject: `🎓 Certificate Issued`, titleEn: `Your certificate is ready:`, titleFr: `Votre certificat est prêt :`, bodyEn: title_info, bodyFr: title_info}
     };
 
-    let path = (type === 'chat') 
-      ? `screens/DynamicChat?domain=${domain}` 
-      : (type === 'meeting' 
-          ? `screens/MeetingSchedulerScreen?domain=${domain}&targetId=${target_id}` // <--- ADDED &targetId HERE
-          : `screens/DynamicCourse?domain=${domain}&targetType=${type === 'course' ? 'course' : 'exercise'}&targetId=${target_id}`);
+    let path = "";
 
+    if (type === 'chat') {
+      path = `screens/DynamicChat?domain=${domain}`;
+    } else if (type === 'meeting') {
+      path = `screens/MeetingSchedulerScreen?domain=${domain}&targetId=${target_id}`;
+    } else if (type === 'certificate') {
+      // NEW: Deep link specifically for certificates
+      path = `screens/DynamicCourse?domain=${domain}&targetType=certificate&targetId=me`;
+    } else {
+      // Standard course/exercise logic
+      path = `screens/DynamicCourse?domain=${domain}&targetType=${type === 'course' ? 'course' : 'exercise'}&targetId=${target_id}`;
+    }
+    
     const webLink = `${WEB_BASE_URL}/${path}`;
     const appLink = `${APP_SCHEME}${path}`;
 
@@ -78,10 +74,10 @@ serve(async (req) => {
     const emailMessages = [];
 
     for (const user of users) {
-      if (type === 'chat' && !allowedRoles.includes(user.role)) {
-        console.log(`Skipping notification for ${user.full_name} (Role: ${user.role} not in audience)`);
-        continue;
-      }
+      // --- NEW: Filter by Access Control ---
+      if (type === 'chat' && !allowedRoles.includes(user.role)) continue;
+      if (target_user_ids && target_user_ids.length > 0 && !target_user_ids.includes(user.user_id)) continue; // Must be in target list if provided
+      if (excluded_user_ids && excluded_user_ids.length > 0 && excluded_user_ids.includes(user.user_id)) continue; // Must NOT be in excluded list
 
       if (user.push_token) {
         pushMessages.push({
@@ -89,7 +85,6 @@ serve(async (req) => {
           title: templates[type]?.subject || "Church Update",
           body: title_info,
           image: LOGO_URL,
-          // ADDED `url: appLink` so Expo Router knows exactly which screen to open on click
           data: { url: appLink, domain, targetType: type, targetId: target_id }, 
         });
       }
@@ -119,18 +114,10 @@ serve(async (req) => {
       }
     }
 
-    // 1. Send Push
     if (pushMessages.length > 0) {
-      console.log(`Attempting to send push to ${pushMessages.length} recipients...`);
-      const expoRes = await fetch('https://exp.host/--/api/v2/push/send', { 
-        method: 'POST', 
-        headers: { 'Content-Type': 'application/json' }, 
-        body: JSON.stringify(pushMessages) 
+      await fetch('https://exp.host/--/api/v2/push/send', { 
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pushMessages) 
       });
-      const expoData = await expoRes.json();
-      console.log("Expo API Response:", JSON.stringify(expoData));
-    } else {
-      console.log("No valid push tokens found for selected audience.");
     }
 
     // 2. Send Emails (Existing logic, untouched)

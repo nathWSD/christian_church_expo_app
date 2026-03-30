@@ -1,12 +1,15 @@
+//DestokCallUI.web.tsx
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import {
   ParticipantView,
   useCall,
   useCallStateHooks,
 } from "@stream-io/video-react-sdk";
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Animated,
+  Dimensions,
   FlatList,
   Image,
   Platform,
@@ -21,6 +24,41 @@ import { Tooltip } from "react-native-paper";
 import { useAuth } from "../../context/AuthContext";
 import { useTranslation } from "../../hooks/useTranslation";
 
+const { height } = Dimensions.get("window");
+
+const FloatingEmoji = ({ emoji, user }: { emoji: string; user: string }) => {
+  const animatedValue = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.timing(animatedValue, {
+      toValue: 1,
+      duration: 2500,
+      useNativeDriver: false,
+    }).start();
+  }, []);
+
+  const translateY = animatedValue.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -height - 100],
+  });
+  const opacity = animatedValue.interpolate({
+    inputRange: [0, 0.8, 1],
+    outputRange: [1, 1, 0],
+  });
+
+  return (
+    <Animated.View
+      style={[
+        styles.floatingEmojiContainer,
+        { opacity, transform: [{ translateY }] },
+      ]}
+    >
+      <Text style={styles.floatingEmojiText}>{emoji}</Text>
+      <Text style={styles.floatingEmojiUser}>{user}</Text>
+    </Animated.View>
+  );
+};
+
 interface CallUIProps {
   callType: string;
   handleHangup: () => void;
@@ -32,6 +70,12 @@ interface CallUIProps {
   resetUnread: () => void;
   toggleFullscreen?: () => void;
   isFullScreen?: boolean;
+  raisedHands: string[];
+  toggleHand: () => void;
+  emojis: { id: string; emoji: string; user: string }[];
+  sendEmoji: (emoji: string) => void;
+  screenShareGrants: string[];
+  toggleScreenShareGrant: (userId: string) => void;
 }
 
 export default function DesktopCallUI({
@@ -44,6 +88,12 @@ export default function DesktopCallUI({
   resetUnread,
   toggleFullscreen,
   isFullScreen,
+  raisedHands,
+  toggleHand,
+  emojis,
+  sendEmoji,
+  screenShareGrants,
+  toggleScreenShareGrant,
 }: CallUIProps) {
   const { t } = useTranslation();
   const { user } = useAuth();
@@ -51,6 +101,7 @@ export default function DesktopCallUI({
 
   const [chatOpen, setChatOpen] = useState(false);
   const [showParticipants, setShowParticipants] = useState(false);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
 
   const call = useCall();
   const {
@@ -58,11 +109,22 @@ export default function DesktopCallUI({
     useMicrophoneState,
     useParticipants,
     useCallCallingState,
+    useScreenShareState,
   } = useCallStateHooks();
   const { status: camStatus } = useCameraState();
   const { status: micStatus } = useMicrophoneState();
+  const { status: screenShareStatus } = useScreenShareState();
+
   const participants = useParticipants();
   const callingState = useCallCallingState();
+
+  const toggleScreenShare = async () => {
+    try {
+      if (call) await call.screenShare.toggle();
+    } catch (e) {
+      //console.warn("Screen share error:", e);
+    }
+  };
 
   const togglePanel = (panel: "chat" | "participants") => {
     if (panel === "chat") {
@@ -75,19 +137,18 @@ export default function DesktopCallUI({
     }
   };
 
-  // --- SAFETY WRAPPERS ---
   const toggleCamera = async () => {
     try {
       if (call) await call.camera.toggle();
     } catch (e) {
-      console.warn(e);
+      //console.warn(e);
     }
   };
   const toggleMic = async () => {
     try {
       if (call) await call.microphone.toggle();
     } catch (e) {
-      console.warn(e);
+      //console.warn(e);
     }
   };
 
@@ -107,39 +168,152 @@ export default function DesktopCallUI({
     );
   }
 
-  // --- ZOOM GRID WITH SAFETY FILTER ---
   const renderVideoGrid = () => {
-    const safeParticipants = participants.filter((p) => p && p.sessionId);
-    if (safeParticipants.length === 0) return null;
+    let safeParticipants = participants.filter((p) => p && p.sessionId);
+
+    // Fixed screening identification!
+    const screenShareParticipant = safeParticipants.find(
+      (p) => p.publishedTracks?.includes(3 as any) || (p as any).hasScreenShare,
+    );
+
+    safeParticipants.sort((a, b) => {
+      const aAdmin = (a.custom as any)?.role === "admin";
+      const bAdmin = (b.custom as any)?.role === "admin";
+      if (aAdmin && !bAdmin) return -1;
+      if (bAdmin && !aAdmin) return 1;
+      if (a.isLocalParticipant && !b.isLocalParticipant) return -1;
+      if (b.isLocalParticipant && !a.isLocalParticipant) return 1;
+      return 0;
+    });
+
+    const count = safeParticipants.length;
+    if (count === 0) return null;
+
+    if (screenShareParticipant) {
+      return (
+        <View
+          style={{
+            flex: 1,
+            flexDirection: "column",
+            paddingBottom: 100,
+            width: "100%",
+          }}
+        >
+          <View
+            style={{
+              flex: 4,
+              padding: 10,
+              borderRadius: 12,
+              overflow: "hidden",
+              backgroundColor: "#111",
+            }}
+          >
+            <ParticipantView
+              participant={screenShareParticipant}
+              trackType={"screenShareTrack" as any}
+            />
+            <View style={styles.screenShareLabel}>
+              <Text
+                style={{ color: "white", fontSize: 12, fontWeight: "bold" }}
+              >
+                {screenShareParticipant.name || "User"} {t("user_is_sharing")}
+              </Text>
+            </View>
+          </View>
+
+          <View style={{ height: 160 }}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ paddingHorizontal: 10, gap: 10 }}
+            >
+              {safeParticipants.map((p) => {
+                const hasHandRaised = raisedHands.includes(p.userId);
+                return (
+                  <View
+                    key={p.sessionId}
+                    style={{
+                      width: 200,
+                      height: "100%",
+                      borderRadius: 12,
+                      overflow: "hidden",
+                    }}
+                  >
+                    <ParticipantView participant={p} />
+                    {hasHandRaised && (
+                      <View style={styles.raisedHandIndicatorOverlay}>
+                        <MaterialCommunityIcons
+                          name="hand-back-right"
+                          size={20}
+                          color="#FFD700"
+                        />
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      );
+    }
 
     return (
-      <View style={styles.gridContainer}>
+      <ScrollView contentContainerStyle={styles.gridContainer}>
         {safeParticipants.map((p) => {
-          let itemStyle: any = { width: "48%", height: "45%", margin: "1%" };
+          let itemStyle: any = { width: "48%", height: 350, margin: "1%" };
+          if (count === 1)
+            itemStyle = {
+              width: "80%",
+              height: 600,
+              maxWidth: 1000,
+              margin: "1%",
+            };
+          else if (count === 2)
+            itemStyle = { width: "48%", height: 500, margin: "1%" };
 
-          // Single user alone: Zoom-style centered view
-          if (safeParticipants.length === 1) {
-            itemStyle = { width: "80%", height: "85%", maxWidth: 1000 };
-          }
-          // Two users: Vertical split to fill the screen
-          else if (safeParticipants.length === 2) {
-            itemStyle = { width: "48%", height: "85%" };
-          }
+          const hasHandRaised = raisedHands.includes(p.userId);
 
           return (
-            <View key={p.sessionId} style={[styles.gridItem, itemStyle]}>
+            <View
+              key={p.sessionId}
+              style={[
+                styles.gridItem,
+                itemStyle,
+                { borderRadius: 12, overflow: "hidden" },
+              ]}
+            >
               <ParticipantView participant={p} />
+              {hasHandRaised && (
+                <View style={styles.raisedHandIndicatorOverlay}>
+                  <MaterialCommunityIcons
+                    name="hand-back-right"
+                    size={30}
+                    color="#FFD700"
+                  />
+                </View>
+              )}
             </View>
           );
         })}
-      </View>
+      </ScrollView>
     );
   };
+
+  const isMyHandRaised = raisedHands.includes(user?.user_id || "");
+  const canShareScreen =
+    user?.role === "admin" || screenShareGrants.includes(user?.user_id || "");
 
   return (
     <View style={styles.container}>
       <View style={styles.mainVideoArea}>
         <View style={styles.gridWrapper}>{renderVideoGrid()}</View>
+
+        <View style={styles.floatingEmojisContainer} pointerEvents="none">
+          {emojis.map((e) => (
+            <FloatingEmoji key={e.id} emoji={e.emoji} user={e.user} />
+          ))}
+        </View>
 
         {toggleFullscreen && (
           <View style={styles.floatingTopRight}>
@@ -163,6 +337,22 @@ export default function DesktopCallUI({
         )}
 
         <View style={styles.bottomBar}>
+          {emojiPickerOpen && (
+            <View style={styles.emojiPicker}>
+              {["👍", "❤️", "😂", "👏", "🎉"].map((emj) => (
+                <TouchableOpacity
+                  key={emj}
+                  onPress={() => {
+                    sendEmoji(emj);
+                    setEmojiPickerOpen(false);
+                  }}
+                >
+                  <Text style={styles.emojiTextBtn}>{emj}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+
           <TouchableOpacity style={styles.bottomBtn} onPress={toggleMic}>
             <MaterialCommunityIcons
               name={micStatus === "enabled" ? "microphone" : "microphone-off"}
@@ -182,6 +372,62 @@ export default function DesktopCallUI({
             />
             <Text style={styles.btnText}>
               {camStatus === "enabled" ? "Stop Video" : "Start Video"}
+            </Text>
+          </TouchableOpacity>
+
+          {canShareScreen && (
+            <TouchableOpacity
+              style={styles.bottomBtn}
+              onPress={toggleScreenShare}
+            >
+              <MaterialCommunityIcons
+                name={
+                  screenShareStatus === "enabled"
+                    ? "monitor-share"
+                    : "monitor-off"
+                }
+                size={24}
+                color={screenShareStatus === "enabled" ? "#007AFF" : "white"}
+              />
+              <Text
+                style={[
+                  styles.btnText,
+                  screenShareStatus === "enabled" && { color: "#007AFF" },
+                ]}
+              >
+                {screenShareStatus === "enabled" ? "Stop Share" : "Share"}
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          <View style={styles.divider} />
+
+          <TouchableOpacity style={styles.bottomBtn} onPress={toggleHand}>
+            <MaterialCommunityIcons
+              name="hand-back-right"
+              size={24}
+              color={isMyHandRaised ? "#FFD700" : "white"}
+            />
+            <Text
+              style={[styles.btnText, isMyHandRaised && { color: "#FFD700" }]}
+            >
+              {t("hand")}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.bottomBtn}
+            onPress={() => setEmojiPickerOpen(!emojiPickerOpen)}
+          >
+            <MaterialCommunityIcons
+              name="emoticon-outline"
+              size={24}
+              color={emojiPickerOpen ? "#007AFF" : "white"}
+            />
+            <Text
+              style={[styles.btnText, emojiPickerOpen && { color: "#007AFF" }]}
+            >
+              {t("react")}
             </Text>
           </TouchableOpacity>
 
@@ -257,14 +503,80 @@ export default function DesktopCallUI({
             <FlatList
               data={participants}
               keyExtractor={(item) => item.sessionId}
-              renderItem={({ item }) => (
-                <View style={styles.participantRow}>
-                  <Image source={{ uri: item.image }} style={styles.avatar} />
-                  <Text style={styles.participantName}>
-                    {item.name || item.userId}
-                  </Text>
-                </View>
-              )}
+              renderItem={({ item }) => {
+                const hasHand = raisedHands.includes(item.userId);
+                const isMe = item.userId === user?.user_id;
+
+                // Look into item.user.custom for remote users, or fallback to local context for "Me"
+                const userRole =
+                  (item as any).user?.custom?.role ||
+                  (item.custom as any)?.role;
+                const isAdmin =
+                  userRole === "admin" || (isMe && user?.role === "admin");
+
+                const isGranted = screenShareGrants.includes(item.userId);
+                const amIAdmin = user?.role === "admin";
+
+                return (
+                  <View style={styles.participantRow}>
+                    <Image
+                      source={{
+                        uri:
+                          item.image ||
+                          `https://ui-avatars.com/api/?name=${item.name || item.userId}`,
+                      }}
+                      style={styles.avatar}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.participantName}>
+                        {item.name || item.userId} {isMe ? "(You)" : ""}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          color: isAdmin ? "#007AFF" : "#888",
+                          fontWeight: "700",
+                        }}
+                      >
+                        {isAdmin ? "Admin" : "Member"}
+                      </Text>
+                    </View>
+                    {hasHand && (
+                      <MaterialCommunityIcons
+                        name="hand-back-right"
+                        size={22}
+                        color="#FFD700"
+                        style={{ marginRight: 10 }}
+                      />
+                    )}
+                    {/* Hide button if target is an Admin OR target is Me */}
+                    {amIAdmin && !isAdmin && !isMe && (
+                      <TouchableOpacity
+                        onPress={() => toggleScreenShareGrant(item.userId)}
+                        style={{
+                          backgroundColor: isGranted ? "#ff3b30" : "#007AFF",
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 6,
+                          ...Platform.select({
+                            web: { cursor: "pointer" } as any,
+                          }),
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: "white",
+                            fontSize: 11,
+                            fontWeight: "bold",
+                          }}
+                        >
+                          {isGranted ? "Revoke Share" : "Grant Share"}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                );
+              }}
             />
           ) : (
             <>
@@ -276,9 +588,7 @@ export default function DesktopCallUI({
                 }
               >
                 {messages.map((m, i) => {
-                  // Check if the message is from the current user
                   const isMe = m.user === (user?.full_name || "Me");
-
                   return (
                     <View
                       key={i}
@@ -299,8 +609,6 @@ export default function DesktopCallUI({
                         <Text style={isMe ? styles.textMe : styles.textOther}>
                           {m.text}
                         </Text>
-
-                        {/* --- TIMESTAMP UI SEGMENT --- */}
                         <Text
                           style={[
                             {
@@ -313,7 +621,6 @@ export default function DesktopCallUI({
                               : { color: "#888" },
                           ]}
                         >
-                          {/* Format the Date object into HH:MM */}
                           {new Date(m.time).toLocaleTimeString([], {
                             hour: "2-digit",
                             minute: "2-digit",
@@ -345,11 +652,8 @@ export default function DesktopCallUI({
   );
 }
 
-// src/components/call/DesktopCallUI.web.tsx
-
 const styles = StyleSheet.create({
   container: {
-    // THIS IS THE MAGIC FIX: Absolutely pin it to the edges of the window
     position: "absolute",
     top: 0,
     bottom: 0,
@@ -365,7 +669,7 @@ const styles = StyleSheet.create({
     height: "100%",
   },
   gridWrapper: {
-    flex: 1, // Takes all vertical space above the bottom bar
+    flex: 1,
     backgroundColor: "black",
     padding: 10,
     justifyContent: "center",
@@ -373,13 +677,22 @@ const styles = StyleSheet.create({
   },
   gridContainer: {
     width: "100%",
-    height: "100%",
     flexDirection: "row",
     flexWrap: "wrap",
     justifyContent: "center",
-    alignContent: "center",
+    alignContent: "flex-start",
+    paddingBottom: 20,
   },
-  gridItem: { padding: 4 },
+  gridItem: { padding: 4, borderRadius: 12, overflow: "hidden" },
+  raisedHandIndicatorOverlay: {
+    position: "absolute",
+    top: 15,
+    right: 15,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    borderRadius: 20,
+    padding: 8,
+  },
+
   bottomBar: {
     height: 75,
     backgroundColor: "#111",
@@ -434,9 +747,60 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   badgeText: { color: "white", fontSize: 10, fontWeight: "bold" },
+
+  emojiPicker: {
+    position: "absolute",
+    bottom: 85,
+    left: "50%",
+    transform: [{ translateX: "-50%" as any }],
+    flexDirection: "row",
+    backgroundColor: "rgba(30, 30, 30, 0.95)",
+    padding: 15,
+    borderRadius: 30,
+    gap: 20,
+    zIndex: 200,
+    shadowColor: "#000",
+    shadowOpacity: 0.5,
+    shadowRadius: 10,
+  },
+  emojiTextBtn: { fontSize: 30, cursor: "pointer" as any },
+  floatingEmojisContainer: {
+    position: "absolute",
+    bottom: 90,
+    right: "40%",
+    width: 80,
+    height: 300,
+    zIndex: 5,
+  },
+  floatingEmojiContainer: {
+    position: "absolute",
+    bottom: 0,
+    alignItems: "center",
+  },
+  floatingEmojiText: { fontSize: 50 },
+  floatingEmojiUser: {
+    color: "white",
+    fontSize: 12,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    paddingHorizontal: 6,
+    borderRadius: 4,
+    marginTop: 4,
+    overflow: "hidden",
+  },
+  screenShareLabel: {
+    position: "absolute",
+    bottom: 25,
+    left: 25,
+    backgroundColor: "rgba(0,0,0,0.7)",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+    zIndex: 10,
+  },
+
   sidePanel: {
     width: 320,
-    height: "100%", // Ensures chat panel stretches all the way down
+    height: "100%",
     backgroundColor: "#fff",
     borderLeftWidth: 1,
     borderLeftColor: "#eee",
@@ -504,5 +868,5 @@ const styles = StyleSheet.create({
     borderBottomColor: "#f0f0f0",
   },
   avatar: { width: 36, height: 36, borderRadius: 18, marginRight: 12 },
-  participantName: { flex: 1, fontSize: 15, fontWeight: "500", color: "#333" },
+  participantName: { fontSize: 15, fontWeight: "500", color: "#333" },
 });

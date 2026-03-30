@@ -65,7 +65,7 @@ export default function YouTubeVideoListScreen() {
         setVideos(formatted);
       }
     } catch (error) {
-      console.error(error);
+      //console.error(error);
     } finally {
       setLoading(false);
     }

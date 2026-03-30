@@ -86,7 +86,7 @@ export default function AccountScreen() {
         Alert.alert(t("error"), "Failed to upload image.");
       }
     } catch (e) {
-      console.error(e);
+      //console.error(e);
       Alert.alert(t("error"), "An unexpected error occurred.");
     } finally {
       setAvatarLoading(false);

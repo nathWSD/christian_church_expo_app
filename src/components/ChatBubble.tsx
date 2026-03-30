@@ -1,6 +1,6 @@
+// ChatBubble.tsx
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { AVPlaybackStatus, ResizeMode, Video } from "expo-av";
-import { useRouter } from "expo-router";
 import React, { useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -8,16 +8,18 @@ import {
   StyleSheet,
   TouchableOpacity,
   View,
-  useWindowDimensions, // <-- 1. IMPORT ADDED HERE
+  useWindowDimensions,
 } from "react-native";
 import { Surface, Text, useTheme } from "react-native-paper";
 import { useTranslation } from "../../src/hooks/useTranslation";
 import { useSecureUrl } from "../hooks/useSecureUrl";
+import RenderCourseLinkText from "./RenderCourseLinkText";
 import SecureImage from "./SecureImage";
 
 type Props = {
   message: any;
   isMe: boolean;
+  domain: string; // <-- ADDED DOMAIN PROP
   onPressAttachment: (url: string, type: string) => void;
   onLongPress: () => void;
   onPressReply: (replyId: string) => void;
@@ -32,14 +34,14 @@ function AttachmentRenderer({
   textColor,
   onPressAttachment,
   t,
-  maxInnerWidth, // <-- 2. ACCEPT NEW PROP HERE
+  maxInnerWidth,
 }: {
   file: any;
   isMe: boolean;
   textColor: string;
   onPressAttachment: (url: string, type: string) => void;
   t: any;
-  maxInnerWidth: number; // <-- 3. TYPE DEFINITION HERE
+  maxInnerWidth: number;
 }) {
   const { url: signedUrl, loading } = useSecureUrl(file.url);
   const theme = useTheme();
@@ -86,7 +88,6 @@ function AttachmentRenderer({
 
   if (file.type === "video") {
     return (
-      // 4. APPLY DYNAMIC WIDTH TO PREVENT OVERFLOW ON SMALL PHONES
       <View
         style={[
           styles.mediaContainer,
@@ -99,11 +100,7 @@ function AttachmentRenderer({
             source={{ uri: signedUrl, overrideFileExtensionAndroid: "mp4" }}
             style={styles.mediaPreview}
             videoStyle={
-              {
-                width: "100%",
-                height: "100%",
-                objectFit: "contain",
-              } as any
+              { width: "100%", height: "100%", objectFit: "contain" } as any
             }
             resizeMode={ResizeMode.CONTAIN}
             useNativeControls={true}
@@ -116,7 +113,6 @@ function AttachmentRenderer({
             }}
           />
         )}
-
         {!isPlaying && !isBuffering && (
           <TouchableOpacity
             style={styles.videoOverlay}
@@ -128,7 +124,6 @@ function AttachmentRenderer({
             </View>
           </TouchableOpacity>
         )}
-
         {isBuffering && (
           <View style={styles.videoLoader} pointerEvents="none">
             <ActivityIndicator color="white" />
@@ -140,7 +135,6 @@ function AttachmentRenderer({
 
   if (file.type === "audio") {
     return (
-      // DYNAMIC WIDTH FOR AUDIO
       <View
         style={[
           styles.audioCard,
@@ -166,7 +160,6 @@ function AttachmentRenderer({
             style={{ width: 0, height: 0 }}
           />
         )}
-
         <TouchableOpacity
           onPress={handleTogglePlay}
           style={[
@@ -184,7 +177,6 @@ function AttachmentRenderer({
             color={isMe ? "white" : theme.colors.primary}
           />
         </TouchableOpacity>
-
         <View style={{ flex: 1, marginLeft: 10 }}>
           <View style={styles.waveformPlaceholder}>
             {[...Array(12)].map((_, i) => (
@@ -216,7 +208,6 @@ function AttachmentRenderer({
     file.type === "pdf" || file.name?.toLowerCase().endsWith(".pdf");
 
   return (
-    // DYNAMIC WIDTH FOR DOCUMENTS
     <TouchableOpacity
       onPress={() => signedUrl && onPressAttachment(signedUrl, file.type)}
       style={[
@@ -261,12 +252,9 @@ function AttachmentRenderer({
 // 2. MAIN BUBBLE COMPONENT
 // ==========================================
 export default function ChatBubble(props: Props) {
-  const { message, isMe, onLongPress, onPressReply } = props;
+  const { message, isMe, domain, onLongPress, onPressReply } = props;
   const theme = useTheme();
   const { t } = useTranslation();
-  const router = useRouter();
-
-  // 5. GET DYNAMIC SCREEN WIDTH
   const { width: screenWidth } = useWindowDimensions();
 
   const time = new Date(message.created_at).toLocaleTimeString([], {
@@ -276,72 +264,14 @@ export default function ChatBubble(props: Props) {
   const bgColor = isMe ? theme.colors.primary : theme.colors.surfaceVariant;
   const textColor = isMe ? "white" : theme.colors.onSurface;
 
-  // 6. CALCULATE DYNAMIC MAXIMUMS based on the user's specific screen size
   const isWeb = Platform.OS === "web";
   const bubbleMaxWidth = isWeb ? 450 : screenWidth * 0.8;
-
-  // Subtracting 16px to account for the bubble's padding (8px left + 8px right)
-  // so the video stays strictly inside the limits!
   const maxInnerWidth = bubbleMaxWidth - 16;
 
   let msgData =
     typeof message.content === "string"
       ? { text: message.content, attachments: [] }
       : message.content;
-
-  const linkRegex = /app-link:(course|exercise):([\w-]+):([\w-]+):?([\w.-]+)?/;
-  const match = msgData.text?.match(linkRegex);
-  const linkType = match ? match[1] : null;
-  const linkDomain = match ? match[2] : null;
-  const linkFileId = match ? match[3] : null;
-  const linkTitle =
-    match && match[4] ? match[4].replace(/_/g, " ") : t("shared_material");
-
-  const handleOpenSharedLink = () => {
-    if (linkFileId && linkDomain) {
-      router.push({
-        pathname: "/screens/DynamicCourse",
-        params: {
-          targetType: linkType,
-          targetId: linkFileId,
-          domain: linkDomain,
-          refresh: Date.now().toString(),
-        },
-      });
-    }
-  };
-
-  const renderMessageText = () => {
-    if (!msgData.text) return null;
-    if (!match)
-      return (
-        <Text style={[styles.messageText, { color: textColor }]}>
-          {msgData.text}
-        </Text>
-      );
-
-    const fullLinkString = match[0];
-    const startIndex = msgData.text.indexOf(fullLinkString);
-    const prefix = msgData.text.substring(0, startIndex);
-    const suffix = msgData.text.substring(startIndex + fullLinkString.length);
-
-    return (
-      <Text style={[styles.messageText, { color: textColor }]}>
-        {prefix}
-        <Text
-          onPress={handleOpenSharedLink}
-          style={{
-            color: isMe ? "#a5f3bc" : "#2e7d32",
-            textDecorationLine: "underline",
-            fontWeight: "bold",
-          }}
-        >
-          {linkTitle}
-        </Text>
-        {suffix}
-      </Text>
-    );
-  };
 
   return (
     <View
@@ -358,7 +288,6 @@ export default function ChatBubble(props: Props) {
 
       <TouchableOpacity activeOpacity={1} onLongPress={onLongPress}>
         <Surface
-          // Apply the dynamic maxWidth here instead of stylesheet so it recalculates on screen rotate
           style={[
             styles.bubble,
             { backgroundColor: bgColor, maxWidth: bubbleMaxWidth },
@@ -403,55 +332,27 @@ export default function ChatBubble(props: Props) {
               textColor={textColor}
               t={t}
               onPressAttachment={props.onPressAttachment}
-              maxInnerWidth={maxInnerWidth} // 7. PASS CALCULATED PROP DOWN
+              maxInnerWidth={maxInnerWidth}
             />
           ))}
 
-          {renderMessageText()}
-
-          {linkFileId && (
-            <TouchableOpacity
-              onPress={handleOpenSharedLink}
-              activeOpacity={0.8}
-              style={[
-                styles.sharedCard,
-                {
-                  backgroundColor: isMe
-                    ? "rgba(255,255,255,0.15)"
-                    : "rgba(0,0,0,0.05)",
-                },
-              ]}
+          {/* --- UNIFIED LINK TEXT RENDERER REPLACES ALL CUSTOM LINK LOGIC --- */}
+          {msgData.text ? (
+            <View
+              style={{
+                paddingHorizontal: 4,
+                paddingVertical: 2,
+                marginBottom: 4,
+              }}
             >
-              <View style={styles.sharedIconContainer}>
-                <MaterialCommunityIcons
-                  name={linkType === "exercise" ? "clipboard-text" : "file-eye"}
-                  size={22}
-                  color={textColor}
-                />
-              </View>
-              <View style={{ flex: 1, marginLeft: 10 }}>
-                <Text
-                  style={{ color: textColor, fontWeight: "bold", fontSize: 13 }}
-                  numberOfLines={1}
-                >
-                  {linkTitle}
-                </Text>
-                <Text
-                  style={{ color: textColor, fontSize: 10, opacity: 0.7 }}
-                  numberOfLines={1}
-                >
-                  {linkType === "exercise"
-                    ? t("click_to_view_exercise")
-                    : t("click_to_view_in_courses")}
-                </Text>
-              </View>
-              <MaterialCommunityIcons
-                name="chevron-right"
-                size={18}
-                color={textColor}
+              <RenderCourseLinkText
+                text={msgData.text}
+                theme={theme}
+                domain={domain}
+                textColor={textColor}
               />
-            </TouchableOpacity>
-          )}
+            </View>
+          ) : null}
 
           <View style={styles.footer}>
             <Text style={[styles.metaText, { color: textColor }]}>{time}</Text>
@@ -473,45 +374,19 @@ export default function ChatBubble(props: Props) {
 const styles = StyleSheet.create({
   container: { marginVertical: 4, marginHorizontal: 12 },
   senderName: { marginLeft: 8, marginBottom: 2, color: "gray" },
-  bubble: {
-    borderRadius: 16,
-    padding: 8,
-    // maxWidth is now calculated dynamically in the component!
-    minWidth: 100,
-  },
-
+  bubble: { borderRadius: 16, padding: 8, minWidth: 100 },
   mediaPlaceholder: {
-    // width is removed here, injected dynamically inline!
     height: 200,
     justifyContent: "center",
     alignItems: "center",
     backgroundColor: "rgba(0,0,0,0.05)",
     borderRadius: 12,
   },
-  sharedCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    padding: 10,
-    borderRadius: 10,
-    marginTop: 4,
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.1)",
-    width: "100%",
-  },
-  sharedIconContainer: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "rgba(255,255,255,0.2)",
-    justifyContent: "center",
-    alignItems: "center",
-  },
   audioCard: {
     flexDirection: "row",
     alignItems: "center",
     padding: 10,
     borderRadius: 12,
-    // width is removed here, injected dynamically inline!
     marginBottom: 4,
   },
   iconCircle: {
@@ -528,7 +403,6 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   waveBar: { width: 3, borderRadius: 1.5 },
-
   documentCard: {
     flexDirection: "row",
     alignItems: "center",
@@ -536,7 +410,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     backgroundColor: "rgba(255,255,255,0.1)",
-    // width is removed here, injected dynamically inline!
     marginBottom: 4,
   },
   docIconArea: {
@@ -546,14 +419,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   docTextArea: { flex: 1 },
-
-  messageText: {
-    paddingHorizontal: 4,
-    paddingVertical: 2,
-    fontSize: 15,
-    lineHeight: 20,
-    marginBottom: 4,
-  },
   footer: {
     flexDirection: "row",
     justifyContent: "flex-end",
@@ -562,7 +427,6 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   metaText: { fontSize: 10, opacity: 0.7 },
-
   replyBox: {
     flexDirection: "row",
     padding: 6,
@@ -572,9 +436,7 @@ const styles = StyleSheet.create({
   },
   replyBar: { width: 4, borderRadius: 2 },
   replySender: { fontWeight: "bold", fontSize: 12 },
-
   mediaContainer: {
-    // width is removed here, injected dynamically inline!
     aspectRatio: 16 / 9,
     borderRadius: 12,
     overflow: "hidden",

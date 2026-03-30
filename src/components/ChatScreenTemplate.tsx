@@ -15,8 +15,9 @@ import {
   StyleSheet,
   View,
 } from "react-native";
-// Update this specific line in your imports:
 import {
+  Button,
+  Dialog,
   Divider,
   IconButton,
   Portal,
@@ -74,8 +75,6 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
 
   // --- SCROLL STATE ---
   const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
-  const [isAtBottom, setIsAtBottom] = useState(true);
-  const hideButtonTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // --- EDITING / MENU STATE ---
   const [editingMessage, setEditingMessage] = useState<any>(null);
@@ -93,6 +92,7 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
 
   // --- ATTACHMENT MENU STATE ---
   const [attachmentMenuVisible, setAttachmentMenuVisible] = useState(false);
+  const [cameraMenuVisible, setCameraMenuVisible] = useState(false);
 
   // --- SETTINGS STATE ---
   const [targets, setTargets] = useState<string[]>(["admin", "member"]);
@@ -112,16 +112,14 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
   const [deleteConfirmVisible, setDeleteConfirmVisible] = useState(false);
   const navigation = useNavigation();
 
-  // Add this to your ChatScreenTemplate
   useEffect(() => {
-    // This runs when the Chat Screen is closed/unmounted
     return () => {
       Keyboard.dismiss();
     };
   }, []);
 
   // ==========================================
-  // 1. REAL-TIME LOGIC
+  // 1. REAL-TIME LOGIC (UPDATED FOR INVERTED LIST)
   // ==========================================
   useEffect(() => {
     loadMessages();
@@ -131,7 +129,7 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
       .on(
         "postgres_changes",
         {
-          event: "*", // Listen to INSERT, UPDATE, and DELETE
+          event: "*",
           schema: "public",
           table: "messages",
           filter: `domain=eq.${domain}`,
@@ -153,31 +151,22 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
                     : newMsg.content.text;
                 return tempText !== newText;
               });
-              return [...filtered, newMsg];
-            });
 
-            if (isAtBottom || newMsg.sender_id === user?.user_id) {
-              setTimeout(
-                () => flatListRef.current?.scrollToEnd({ animated: true }),
-                200,
-              );
-            }
+              // INVERTED: New messages go to the FRONT of the array
+              return [newMsg, ...filtered];
+            });
           } else if (payload.eventType === "DELETE") {
-            // A message was HARD DELETED (Delete for everyone)
             setMessages((prev) =>
               prev.filter((m) => m.message_id !== payload.old.message_id),
             );
           } else if (payload.eventType === "UPDATE") {
             const updatedMsg = payload.new;
-            // Check if the message was SOFT DELETED for the current user
             const deletedBy = updatedMsg.deleted_by || [];
             if (deletedBy.includes(user?.user_id)) {
-              // Remove it from the UI if it was deleted for me
               setMessages((prev) =>
                 prev.filter((m) => m.message_id !== updatedMsg.message_id),
               );
             } else {
-              // Otherwise, it was just a normal edit/update
               setMessages((prev) =>
                 prev.map((m) =>
                   m.message_id === updatedMsg.message_id ? updatedMsg : m,
@@ -192,13 +181,16 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [domain, isAtBottom, user?.user_id]);
+  }, [domain, user?.user_id]);
 
   const loadMessages = async () => {
     if (!user?.user_id) return;
-    // Pass user_id to filter out messages the user previously deleted for themselves
     const data = await db.getMessages(domain, user.user_id);
-    setMessages(data);
+
+    // INVERTED: We must reverse the array so the newest message is at index 0.
+    // db.getMessages returns old->new, we want new->old.
+    const reversedData = [...data].reverse();
+    setMessages(reversedData);
     setLoading(false);
   };
 
@@ -214,36 +206,27 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
   };
 
   // ==========================================
-  // 3. SCROLL HANDLERS
+  // 3. SCROLL HANDLERS (UPDATED FOR INVERTED LIST)
   // ==========================================
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
-    const paddingToBottom = 50;
-    const isCloseToBottom =
-      layoutMeasurement.height + contentOffset.y >=
-      contentSize.height - paddingToBottom;
-    setIsAtBottom(isCloseToBottom);
-
-    if (isCloseToBottom) {
-      setShowScrollBottomBtn(false);
-      if (hideButtonTimer.current) clearTimeout(hideButtonTimer.current);
-    } else {
+    const offsetY = event.nativeEvent.contentOffset.y;
+    // Because the list is inverted, an offset of 0 means we are at the visual bottom!
+    // If we scroll up past 100px, show the "Scroll to Bottom" button.
+    if (offsetY > 100) {
       setShowScrollBottomBtn(true);
-      if (hideButtonTimer.current) clearTimeout(hideButtonTimer.current);
-      hideButtonTimer.current = setTimeout(() => {
-        setShowScrollBottomBtn(false);
-      }, 2500);
+    } else {
+      setShowScrollBottomBtn(false);
     }
   };
 
   const scrollToBottom = () => {
-    flatListRef.current?.scrollToEnd({ animated: true });
+    // Offset 0 = bottom of an inverted list
+    flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
     setShowScrollBottomBtn(false);
-    setIsAtBottom(true);
   };
 
   // ==========================================
-  // 4. SEND LOGIC
+  // 4. SEND LOGIC (UPDATED FOR INVERTED LIST)
   // ==========================================
   const handleSend = async () => {
     if ((!inputText.trim() && !tempAttachment) || !user) return;
@@ -257,15 +240,15 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     const attachmentToSend = tempAttachment;
     const replyContext = replyingTo;
 
-    // Clear input immediately
     setInputText("");
     setTempAttachment(null);
     setIsUploading(true);
     setReplyingTo(null);
-    setAttachmentMenuVisible(false); // Close menu
+    setAttachmentMenuVisible(false);
+
+    // If they aren't at the bottom, force them there when they send a message
     scrollToBottom();
 
-    // Optimistic UI Update
     const now = new Date().toISOString();
     const optimisticContent = {
       text: textToSend,
@@ -302,8 +285,8 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
       targets: JSON.stringify(targets),
     };
 
-    setMessages((prev) => [...prev, tempMsg]);
-    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+    // INVERTED: Add to the front of the array!
+    setMessages((prev) => [tempMsg, ...prev]);
 
     try {
       let uploadedAttachments = [];
@@ -349,77 +332,47 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
         minute: "2-digit",
       });
 
-      // 2. Format what kind of message it is (Text vs Attachment)
       const messageContent = attachmentToSend
         ? `${t("chat_screen_sent_a")} ${attachmentToSend.type}`
         : textToSend;
 
-      // 3. Build the new rich notification body
-      // Example output:
-      // [Youth Group] John Doe:
-      // Hello everyone!
-      // 🕒 10:30 AM
       const richNotificationBody = `[${title}] ${user.full_name}:\n${messageContent}\n🕒 ${timeStr}`;
 
-      // 4. Send the broadcast
-      await db.sendBroadcast(
+      db.sendBroadcast(
         domain,
         user.user_id,
-        "chat", // Type: chat
-        richNotificationBody, // The newly formatted push notification body
-        "", // target_id
-        JSON.stringify(targets), // extra_details for role filtering
-      );
+        "chat",
+        richNotificationBody,
+        "",
+        JSON.stringify(targets),
+      ).catch(() => {});
     } catch (e) {
-      //console.error(e);
       Alert.alert(t("error"), t("chat_screen_error_send"));
     }
     setIsUploading(false);
   };
 
   // ==========================================
-  // 5. ATTACHMENT HANDLERS (Pop-up Logic)
+  // 5. ATTACHMENT HANDLERS
   // ==========================================
   const handleAttachmentPress = () => {
-    // Toggle: if open, close it; if closed, open it.
     if (attachmentMenuVisible) {
       setAttachmentMenuVisible(false);
     } else {
-      Keyboard.dismiss(); // Close keyboard to make room
+      Keyboard.dismiss();
       setAttachmentMenuVisible(true);
     }
   };
 
-  // 1. Logic to handle the Camera Icon click
   const onPressCameraIcon = () => {
     setAttachmentMenuVisible(false);
-
-    if (Platform.OS === "web") return; // Double safety
-
-    Alert.alert(
-      t("choose_mode") || "Camera",
-      t("choose_mode_msg") || "Select an option:",
-      [
-        {
-          text: t("video") || "Record Video",
-          onPress: () => launchNativeCamera("videos"),
-        },
-        {
-          text: t("photo") || "Take Photo",
-          onPress: () => launchNativeCamera("images"),
-        },
-        {
-          text: t("cancel") || "Cancel",
-          style: "cancel",
-        },
-      ],
-      { cancelable: true },
-    );
+    if (Platform.OS === "web") return;
+    setCameraMenuVisible(true);
   };
 
-  // 2. The specific launcher
   const launchNativeCamera = async (mode: "images" | "videos") => {
-    // 1. Check Permission
+    setCameraMenuVisible(false);
+
     const permission = await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) {
       Alert.alert(t("permission_needed"), t("camera_access_needed"));
@@ -427,18 +380,13 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     }
 
     const result = await ImagePicker.launchCameraAsync({
-      mediaTypes: [mode], // Forces the specific native app (Video Recorder OR Photo Camera)
-      allowsEditing: false, // CRITICAL: Setting this to FALSE ensures the Back button works to cancel
+      mediaTypes: [mode],
+      allowsEditing: false,
       quality: 0.5,
     });
 
-    // 3. Handle Cancellation (User pressed Back/Cancel)
-    if (result.canceled) {
-      // This block runs when user closes camera without taking pic
-      return;
-    }
+    if (result.canceled) return;
 
-    // 4. Handle Success
     const asset = result.assets[0];
     const isVideo = asset.type === "video" || mode === "videos";
 
@@ -495,9 +443,7 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
           mimeType: asset.mimeType || "application/octet-stream",
         });
       }
-    } catch (e) {
-      //console.log("File pick error", e);
-    }
+    } catch (e) {}
   };
 
   // ==========================================
@@ -505,10 +451,7 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
   // ==========================================
   const startRecording = async () => {
     if (Platform.OS === "web") {
-      Alert.alert(
-        t("info_record"),
-        "Audio recording not supported on Web yet.",
-      );
+      Alert.alert(t("info_record"), t("chat_audio_not_present"));
       return;
     }
     setAttachmentMenuVisible(false);
@@ -540,7 +483,6 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
       const audioName = `voice_message_${Date.now()}.m4a`;
       const audioMime = "audio/mpeg";
 
-      // Optimistic UI
       const tempMsg = {
         message_id: "temp_audio_" + Date.now(),
         sender_id: user!.user_id,
@@ -555,7 +497,9 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
         type: "audio",
         isPending: true,
       };
-      setMessages((prev) => [...prev, tempMsg]);
+
+      // INVERTED
+      setMessages((prev) => [tempMsg, ...prev]);
       scrollToBottom();
 
       setIsUploading(true);
@@ -637,13 +581,9 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     const isOwner = selectedMsgForMenu.sender_id === user.user_id;
     const isAdmin = user.role === "admin";
 
-    // Optimistically remove from UI
     setMessages((prev) => prev.filter((m) => m.message_id !== msgId));
     setDeleteConfirmVisible(false);
 
-    // Business Logic:
-    // If Admin OR if it's the User's own message -> Delete for Everyone
-    // If it's another member's message / admin's message -> Delete for Me
     if (isOwner || isAdmin) {
       await db.deleteMessageForEveryone(msgId);
     } else {
@@ -661,13 +601,10 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
       });
   };
 
-  // ... inside ChatScreenTemplate function ...
-
   const getDateLabel = (dateStr: string) => {
     const date = new Date(dateStr);
     const now = new Date();
 
-    // Reset time to compare strictly by calendar day
     const startOfToday = new Date(
       now.getFullYear(),
       now.getMonth(),
@@ -683,29 +620,23 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
     const diffTime = startOfToday.getTime() - startOfDate.getTime();
     const diffDays = Math.round(diffTime / oneDay);
 
-    if (diffDays === 0) {
-      return t("today") || "Today";
-    } else if (diffDays === 1) {
-      return t("yesterday") || "Yesterday";
-    } else if (diffDays < 7 && diffDays > 1) {
-      // Create an array mapping getDay() (0-6) to your translation keys
+    if (diffDays === 0) return t("today") || "Today";
+    else if (diffDays === 1) return t("yesterday") || "Yesterday";
+    else if (diffDays < 7 && diffDays > 1) {
       const days = [
-        "day_sunday", // 0
-        "day_monday", // 1
-        "day_tuesday", // 2
-        "day_wednesday", // 3
-        "day_thursday", // 4
-        "day_friday", // 5
-        "day_saturday", // 6
+        "day_sunday",
+        "day_monday",
+        "day_tuesday",
+        "day_wednesday",
+        "day_thursday",
+        "day_friday",
+        "day_saturday",
       ];
-      // Get the key based on the day index
-      const dayKey = days[date.getDay()];
-      // Return translated string (fallback to English if key missing)
       return (
-        t(dayKey) || date.toLocaleDateString(undefined, { weekday: "long" })
+        t(days[date.getDay()]) ||
+        date.toLocaleDateString(undefined, { weekday: "long" })
       );
     } else {
-      // Older than a week: Show full date
       return date.toLocaleDateString(undefined, {
         year: "numeric",
         month: "short",
@@ -726,17 +657,12 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
-      {/* 1. MODULAR HEADER */}
       <ChatHeader
         title={title}
         targets={targets}
         t={t}
         onBack={() => {
-          // 1. Force the keyboard to close
           Keyboard.dismiss();
-
-          // 2. Wait 50-100ms for the keyboard animation to start going down
-          // before triggering the screen transition
           setTimeout(() => {
             routerFallback.smartBack();
           }, 100);
@@ -764,22 +690,30 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
             ref={flatListRef}
             data={messages}
             keyExtractor={(item) => item.message_id}
-            onScroll={handleScroll}
-            // FIX: Keyboard dismisses smoothly when scrolling
+            // 🚨 THE CORE FIX: Renders the newest message instantly at the bottom
+            inverted={true}
+            // 🚨 PERFORMANCE OPTIMIZATIONS (Solves the VirtualizedList Warning)
+            initialNumToRender={15}
+            maxToRenderPerBatch={10}
+            windowSize={10}
+            removeClippedSubviews={Platform.OS === "android"}
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
-            // Allows the list to adjust smoothly when the container shrinks
-            removeClippedSubviews={Platform.OS === "android"}
-            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+            onScroll={handleScroll}
+            scrollEventThrottle={16}
             renderItem={({ item, index }) => {
-              // RESTORED: Date Separator Logic
+              // INVERTED LOGIC: The list is backwards.
+              // messages[index + 1] is the chronologically OLDER message visually ABOVE it.
+              const previousMessage = messages[index + 1];
               const showDateSeparator =
-                index === 0 ||
-                !isSameDay(item.created_at, messages[index - 1].created_at);
+                !previousMessage ||
+                !isSameDay(item.created_at, previousMessage.created_at);
               const dateLabel = getDateLabel(item.created_at);
 
               return (
                 <View>
+                  {/* Because the list builds upwards, putting the separator ABOVE the bubble in code 
+                      actually places it chronologically ABOVE the bubble on screen */}
                   {showDateSeparator && (
                     <View style={styles.dateSeparator}>
                       <Divider
@@ -803,6 +737,7 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
                   <ChatBubble
                     message={item}
                     isMe={item.sender_id === user?.user_id}
+                    domain={domain}
                     onPressAttachment={(url, type) => {
                       setViewerUrl(url);
                       setViewerType(type);
@@ -825,7 +760,6 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
           )}
         </View>
 
-        {/* RESTORED: Attachment Preview JSX */}
         {tempAttachment && (
           <Surface style={styles.previewContainer} elevation={2}>
             <View style={styles.previewContent}>
@@ -845,7 +779,6 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
           </Surface>
         )}
 
-        {/* RESTORED: ReplyingTo Preview JSX */}
         {replyingTo && (
           <Surface style={styles.replyBar} elevation={2}>
             <View style={styles.replyContent}>
@@ -888,8 +821,55 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
         />
       </KeyboardAvoidingView>
 
-      {/* 5. MODULAR DIALOGS & MODALS */}
       <Portal>
+        <Dialog
+          visible={cameraMenuVisible}
+          onDismiss={() => setCameraMenuVisible(false)}
+          style={{ backgroundColor: theme.colors.surface }}
+        >
+          <Dialog.Title style={{ textAlign: "center" }}>
+            {t("choose_mode") || "Camera"}
+          </Dialog.Title>
+          <Dialog.Content>
+            <Text style={{ textAlign: "center", marginBottom: 20 }}>
+              {t("choose_mode_msg") || "Select an option:"}
+            </Text>
+            <View
+              style={{
+                flexDirection: "row",
+                gap: 10,
+                flexWrap: "wrap",
+                justifyContent: "center",
+              }}
+            >
+              <Button
+                mode="contained"
+                icon="video"
+                onPress={() => launchNativeCamera("videos")}
+                style={{ flexGrow: 1 }}
+              >
+                {t("video") || "Record Video"}
+              </Button>
+              <Button
+                mode="contained"
+                icon="camera"
+                onPress={() => launchNativeCamera("images")}
+                style={{ flexGrow: 1 }}
+              >
+                {t("photo") || "Take Photo"}
+              </Button>
+            </View>
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button
+              onPress={() => setCameraMenuVisible(false)}
+              textColor={theme.colors.error}
+            >
+              {t("cancel") || "Cancel"}
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
+
         <ChatParticipantsModal
           visible={participantsVisible}
           onClose={() => setParticipantsVisible(false)}

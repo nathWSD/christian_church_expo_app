@@ -1,40 +1,41 @@
-import { useSmartRouter } from "@/hooks/useSmartRouter";
-import RenderCourseLinkText from "@/src/components/RenderCourseLinkText";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import DateTimePicker from "@react-native-community/datetimepicker";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import React, { createElement, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   FlatList,
   Modal,
   Platform,
   ScrollView,
-  TouchableOpacity,
-  TouchableWithoutFeedback,
   useWindowDimensions,
   View,
 } from "react-native";
 import {
   Appbar,
-  Badge,
   Button,
-  Chip,
   Dialog,
   Divider,
   FAB,
-  IconButton,
   List,
   Portal,
-  SegmentedButtons,
-  Surface,
   Text,
-  TextInput,
   Tooltip,
   useTheme,
 } from "react-native-paper";
+
+// --- EXISTING HOOKS & CONTEXTS ---
+import { useSmartRouter } from "@/hooks/useSmartRouter";
+import ResourceViewer from "@/src/components/CourseScreen/ResourceViewer";
+import { CustomAlert as Alert } from "../../src/components/ui/CustomAlert";
 import { useAuth } from "../../src/context/AuthContext";
 import { db, supabase } from "../../src/data_base/supabaseClient";
 import { useTranslation } from "../../src/hooks/useTranslation";
+
+// --- NEW MODULAR COMPONENTS ---
+import { MeetingCard } from "@/src/components/MeetingScheduler/MeetingCard";
+import { MeetingDetailDialog } from "@/src/components/MeetingScheduler/MeetingDetailDialog";
+import { MeetingFormDialog } from "@/src/components/MeetingScheduler/MeetingFormDialog";
+import { ProjectDrawer } from "@/src/components/MeetingScheduler/ProjectDrawer";
+import { ProjectSidebar } from "@/src/components/MeetingScheduler/ProjectSidebar";
 
 // --- HELPER: Generate Call ID ---
 const generateCallId = () => {
@@ -43,120 +44,8 @@ const generateCallId = () => {
 
 // --- TYPES ---
 type MeetingStatus = "todo" | "in_progress" | "done";
-type DbStatus = "scheduled" | "active" | "ended";
+export type DbStatus = "scheduled" | "active" | "ended";
 
-// --- DATE PICKER (Unchanged) ---
-const PlatformDatePicker = ({ label, value, mode = "date", onChange }: any) => {
-  const [showNativePicker, setShowNativePicker] = useState(false);
-  const theme = useTheme();
-
-  if (Platform.OS === "web") {
-    const dateStr =
-      mode === "date"
-        ? value.toISOString().split("T")[0]
-        : value.toTimeString().substring(0, 5);
-    return (
-      <View style={{ width: "100%", marginTop: 8, marginBottom: 8 }}>
-        <View
-          style={{
-            borderWidth: 1,
-            borderColor: theme.colors.outline,
-            borderRadius: 4,
-            backgroundColor: theme.colors.surface,
-            height: 50,
-            position: "relative",
-            flexDirection: "row",
-            alignItems: "center",
-          }}
-        >
-          <Text
-            style={{
-              position: "absolute",
-              top: -10,
-              left: 10,
-              backgroundColor: theme.colors.surface,
-              paddingHorizontal: 4,
-              fontSize: 12,
-              color: theme.colors.primary,
-              zIndex: 10,
-            }}
-          >
-            {label}
-          </Text>
-          {createElement("input", {
-            type: mode,
-            value: dateStr,
-            style: {
-              border: "none",
-              outline: "none",
-              background: "transparent",
-              width: "100%",
-              height: "100%",
-              paddingLeft: 14,
-              fontSize: 16,
-              color: theme.colors.onSurface,
-            },
-            onChange: (e: any) => {
-              if (!e.target.value) return;
-              const newDate = new Date(value);
-              if (mode === "date") {
-                const [y, m, d] = e.target.value.split("-").map(Number);
-                newDate.setFullYear(y, m - 1, d);
-              } else {
-                const [h, min] = e.target.value.split(":").map(Number);
-                newDate.setHours(h, min);
-              }
-              onChange(newDate);
-            },
-          })}
-        </View>
-      </View>
-    );
-  }
-  return (
-    <View style={{ width: "100%", marginTop: 8, marginBottom: 8 }}>
-      <TouchableOpacity
-        onPress={() => setShowNativePicker(true)}
-        activeOpacity={0.7}
-      >
-        <TextInput
-          mode="outlined"
-          label={label}
-          value={
-            mode === "date"
-              ? value.toLocaleDateString()
-              : value.toLocaleTimeString([], {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })
-          }
-          editable={false}
-          right={
-            <TextInput.Icon
-              icon={mode === "date" ? "calendar" : "clock-outline"}
-              onPress={() => setShowNativePicker(true)}
-            />
-          }
-          pointerEvents="none"
-        />
-      </TouchableOpacity>
-      {showNativePicker && (
-        <DateTimePicker
-          value={value}
-          mode={mode}
-          display="default"
-          minimumDate={new Date()}
-          onChange={(event, selectedDate) => {
-            setShowNativePicker(false);
-            if (selectedDate) onChange(selectedDate);
-          }}
-        />
-      )}
-    </View>
-  );
-};
-
-// --- MAIN SCREEN ---
 export default function MeetingSchedulerScreen() {
   const { width, height } = useWindowDimensions();
   const isDesktop = width > 900;
@@ -210,6 +99,13 @@ export default function MeetingSchedulerScreen() {
   // --- AUTO OPEN STATE (For Push Notifications) ---
   const [autoOpened, setAutoOpened] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  const [activeResource, setActiveResource] = useState<any>(null);
+  const [signedResourceUrl, setSignedResourceUrl] = useState<string | null>(
+    null,
+  );
+  const [loadingResource, setLoadingResource] = useState(false);
+  const [isSyncingRecording, setIsSyncingRecording] = useState(false);
 
   // --- OPEN FORM TO EDIT EXISTING MEETING ---
   const openEdit = (m: any) => {
@@ -272,7 +168,7 @@ export default function MeetingSchedulerScreen() {
           event: "*",
           schema: "public",
           table: "meetings",
-          filter: `domain=eq.${selectedDomain}`,
+          //filter: `domain=eq.${selectedDomain}`,
         },
         () => {
           loadMeetings();
@@ -293,14 +189,13 @@ export default function MeetingSchedulerScreen() {
       const data = await db.getMeetings(selectedDomain);
       setMeetings(data || []);
     } catch (err) {
-      console.error("Error loading meetings:", err);
+      //console.error("Error loading meetings:", err);
     }
     setLoading(false);
   };
 
   // --- AUTO-OPEN MEETING FROM NOTIFICATION ---
   useEffect(() => {
-    // If the URL/Push notification passed a targetId or callId, auto-open the meeting details
     const targetId = params.targetId || params.target_id || params.callId;
 
     if (targetId && meetings.length > 0 && !autoOpened) {
@@ -309,8 +204,15 @@ export default function MeetingSchedulerScreen() {
       );
       if (target) {
         setDetailMeeting(target);
-        setAutoOpened(true); // Prevent re-triggering on every render
+      } else {
+        // If targetId was provided but not found in the list, it's deleted
+        Alert.alert(
+          t("meeting_notice") || "Notice",
+          t("meeting_deleted") ||
+            "This meeting has been deleted or no longer exists.",
+        );
       }
+      setAutoOpened(true);
     }
   }, [meetings, params, autoOpened]);
 
@@ -354,20 +256,35 @@ export default function MeetingSchedulerScreen() {
     return { todo, inProgress, done };
   };
 
+  const handleUpdateExpiry = async (id: string, newDate: Date) => {
+    try {
+      await db.updateMeeting(id, { valid_until: newDate.toISOString() });
+
+      // Update Local State so it reflects instantly
+      setMeetings((prev) =>
+        prev.map((m) =>
+          m.id === id ? { ...m, valid_until: newDate.toISOString() } : m,
+        ),
+      );
+      setDetailMeeting((prev: any) =>
+        prev ? { ...prev, valid_until: newDate.toISOString() } : null,
+      );
+
+      Alert.alert(
+        t("success"),
+        t("expiry_updated") || "Video expiration date updated successfully.",
+      );
+    } catch (e) {
+      //console.error("Failed to update expiry:", e);
+    }
+  };
+
   const handleEndMeeting = (id: string, meetingTitle: string) => {
     setMeetingToEnd({ id, title: meetingTitle });
     setEndMeetingVisible(true);
   };
 
-  const confirmEndMeeting = () => {
-    if (meetingToEnd) {
-      updateStatus(meetingToEnd.id, "ended", meetingToEnd.title);
-    }
-    setEndMeetingVisible(false);
-    setMeetingToEnd(null);
-  };
-
-  // --- DELETE ACTIONS (Fix for Web) ---
+  // --- DELETE ACTIONS ---
   const triggerDelete = (id: string) => {
     setMeetingToDelete(id);
     setDeleteConfirmVisible(true);
@@ -386,12 +303,111 @@ export default function MeetingSchedulerScreen() {
 
   const { todo, inProgress, done } = categorizeMeetings();
 
+  // --- FALLBACK: Manual Sync ---
+  const handleManualSync = async (meeting: any) => {
+    setIsSyncingRecording(true);
+    const success = await db.triggerCloudSync(meeting, user!.user_id);
+
+    if (success) {
+      Alert.alert(
+        t("meeting_notice"),
+        t("recording_sync_started") ||
+          "Cloud sync started. You will be notified when it's ready!",
+      );
+    }
+    setIsSyncingRecording(false);
+  };
+
+  // --- PRIMARY: End Meeting ---
+  const confirmEndMeeting = async () => {
+    if (!meetingToEnd || !user) return;
+
+    const targetMeeting =
+      meetings.find((m) => m.id === meetingToEnd.id) || detailMeeting;
+
+    let streamCall = null;
+
+    try {
+      const tokenData = await db.getStreamToken(user.user_id, user.role);
+
+      if (tokenData) {
+        let ClientConstructor;
+
+        if (Platform.OS === "web") {
+          const {
+            StreamVideoClient: WebClient,
+          } = require("@stream-io/video-react-sdk");
+          ClientConstructor = WebClient;
+        } else {
+          const {
+            StreamVideoClient: NativeClient,
+          } = require("@stream-io/video-react-native-sdk");
+          ClientConstructor = NativeClient;
+        }
+
+        const client = new ClientConstructor({
+          apiKey: tokenData.apiKey,
+          token: tokenData.token,
+        });
+
+        const streamType =
+          targetMeeting.type === "audio"
+            ? "audio_room"
+            : targetMeeting.type === "livestream"
+              ? "livestream"
+              : "default";
+
+        streamCall = client.call(streamType, targetMeeting.call_id);
+
+        // --- FIX: Force stream to natively close and kick everyone ---
+        try {
+          await streamCall.endCall();
+        } catch (streamErr) {
+          //console.log("Stream already ended or error ending:", streamErr);
+        }
+      }
+
+      const success = await db.endMeetingAndTransfer(
+        targetMeeting,
+        user.user_id,
+        streamCall,
+      );
+
+      if (success) {
+        if (Platform.OS === "web") {
+          Alert.alert(
+            t("meeting_ended_sync_started") ||
+              "Meeting ended and recording is processing.",
+          );
+        } else {
+          Alert.alert(
+            t("success"),
+            t("meeting_ended_sync_started") ||
+              "Meeting ended. Recording is processing!",
+          );
+        }
+      }
+    } catch (err) {
+      //console.error("Error ending meeting:", err);
+    } finally {
+      setEndMeetingVisible(false);
+      setMeetingToEnd(null);
+    }
+  };
+
   // --- ACTIONS ---
   const handleSave = async () => {
-    if (!title.trim()) return;
+    if (!title.trim() || !targetDomain || !duration) {
+      Alert.alert(
+        t("notice") || "Notice",
+        t("validation_error_body") ||
+          "Not all values were set. Please provide a title, select a project, and set a duration, then try again.",
+      );
+      return;
+    }
     if (!user) return;
 
-    setIsSaving(true); // <--- Start loading
+    setIsSaving(true);
 
     const durationInt = parseInt(duration) || 60;
     const domainToUse = targetDomain || selectedDomain;
@@ -418,14 +434,14 @@ export default function MeetingSchedulerScreen() {
           duration: durationInt,
         });
 
-        await db.sendBroadcast(
+        db.sendBroadcast(
           domainToUse,
           user.user_id,
           "meeting",
           `Update: ${notificationBody}`,
           editingId,
           "update",
-        );
+        ).catch(() => {});
       } else {
         await db.createMeeting(
           title,
@@ -437,23 +453,23 @@ export default function MeetingSchedulerScreen() {
           durationInt,
           callId,
         );
-        await db.sendBroadcast(
+        db.sendBroadcast(
           domainToUse,
           user.user_id,
           "meeting",
           notificationBody,
           callId,
           "new",
-        );
+        ).catch(() => {});
       }
 
       setCreateVisible(false);
       loadMeetings();
       loadCounts();
     } catch (e: any) {
-      console.error(e.message);
+      //console.error(e.message);
     } finally {
-      setIsSaving(false); // <--- Stop loading whether it succeeds or fails
+      setIsSaving(false);
     }
   };
 
@@ -476,378 +492,60 @@ export default function MeetingSchedulerScreen() {
           selectedDomain;
         const liveBody = `${meetingTitle}\n${t("projects") || "Project"}: ${domainTitle}\n🔴 ${t("live_now") || "Live Now!"}`;
 
-        await db.sendBroadcast(
+        db.sendBroadcast(
           selectedDomain,
           user?.user_id || "",
           "meeting",
           liveBody,
           id,
           "active",
-        );
+        ).catch(() => {});
+
+        // --- FIX: Automatically route the Admin to the Call Room immediately ---
+        const meetingToJoin =
+          meetings.find((m) => m.id === id) || detailMeeting;
+        if (meetingToJoin) {
+          Alert.alert(
+            t("recording_consent_title") || "Meeting Recording",
+            t("recording_consent_body") ||
+              "By joining, you agree that this meeting will be recorded and stored as a video resource. Do you wish to proceed?",
+            [
+              {
+                text: t("cancel"),
+                style: "cancel",
+                onPress: () => updateStatus(id, "scheduled", meetingTitle),
+              },
+              {
+                // Just pure white text, no ugly white boxes!
+                text: (
+                  <Text
+                    style={{ color: "white", fontWeight: "bold", fontSize: 16 }}
+                  >
+                    {t("accept")}
+                  </Text>
+                ) as any,
+                onPress: () => {
+                  setDetailMeeting(null);
+                  router.push({
+                    pathname: "/screens/ActiveCallScreen",
+                    params: {
+                      callId: meetingToJoin.call_id,
+                      callType: meetingToJoin.type,
+                      domain: selectedDomain,
+                    },
+                  });
+                },
+              },
+            ],
+          );
+        }
       }
     } catch (e) {
-      console.error("Status update failed:", e);
+      //console.error("Status update failed:", e);
     }
   };
 
-  // --- RENDER POPUP CONTENT ---
-  const renderDetailContent = () => {
-    if (!detailMeeting) return null;
-    const start = new Date(detailMeeting.start_time);
-    const isCreator = user?.user_id === detailMeeting.created_by;
-    const status: DbStatus = detailMeeting.status || "scheduled";
-    const isLive = status === "active";
-    const isEnded = status === "ended";
-
-    const maxHeight = height * 0.8;
-
-    // --- LOGIC: Prevent starting too early ---
-    const minutesUntilStart = (start.getTime() - now.getTime()) / 60000;
-    const canStart = minutesUntilStart <= 15; // Allow starting 15 mins before
-
-    return (
-      <View style={{ maxHeight: maxHeight }}>
-        <Dialog.Title
-          style={{
-            borderBottomWidth: 1,
-            borderBottomColor: "#eee",
-            paddingBottom: 15,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <MaterialCommunityIcons
-              name={detailMeeting.type === "audio" ? "microphone" : "video"}
-              size={28}
-              color={theme.colors.primary}
-            />
-            <Text
-              variant="headlineSmall"
-              style={{ flex: 1, fontWeight: "bold" }}
-              numberOfLines={2}
-            >
-              {detailMeeting.title}
-            </Text>
-          </View>
-        </Dialog.Title>
-
-        <Dialog.ScrollArea style={{ paddingHorizontal: 0, flexShrink: 1 }}>
-          <View
-            style={{
-              paddingHorizontal: 24,
-              paddingVertical: 20,
-              flexShrink: 1,
-            }}
-          >
-            <View style={{ flexDirection: "row", marginBottom: 20 }}>
-              <View style={{ flex: 1 }}>
-                <Text
-                  variant="labelMedium"
-                  style={{ fontWeight: "bold", color: "#555", marginBottom: 4 }}
-                >
-                  {t("date")}
-                </Text>
-                <Text variant="bodyLarge">{start.toLocaleDateString()}</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text
-                  variant="labelMedium"
-                  style={{ fontWeight: "bold", color: "#555", marginBottom: 4 }}
-                >
-                  {t("time")}
-                </Text>
-                <Text variant="bodyLarge">
-                  {start.toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </Text>
-              </View>
-            </View>
-
-            <View style={{ flexDirection: "row", marginBottom: 20 }}>
-              <View style={{ flex: 1 }}>
-                <Text
-                  variant="labelMedium"
-                  style={{ fontWeight: "bold", color: "#555", marginBottom: 4 }}
-                >
-                  {t("duration")}
-                </Text>
-                <Text variant="bodyLarge">
-                  {detailMeeting.duration || 60} min
-                </Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text
-                  variant="labelMedium"
-                  style={{ fontWeight: "bold", color: "#555", marginBottom: 4 }}
-                >
-                  {t("status")}
-                </Text>
-                <Chip
-                  compact
-                  icon={isLive ? "record-circle" : "clock-outline"}
-                  style={{
-                    alignSelf: "flex-start",
-                    backgroundColor: isLive ? "#e8f5e9" : "#eee",
-                  }}
-                  textStyle={{
-                    color: isLive ? "green" : "#666",
-                    fontWeight: "bold",
-                  }}
-                >
-                  {isLive
-                    ? t("status_active")
-                    : status === "scheduled"
-                      ? t("status_scheduled")
-                      : t("status_ended")}
-                </Chip>
-              </View>
-            </View>
-
-            <View style={{ flexShrink: 1 }}>
-              <Text
-                variant="labelMedium"
-                style={{ fontWeight: "bold", color: "#555", marginBottom: 6 }}
-              >
-                {t("description")}
-              </Text>
-              <Surface
-                style={{
-                  backgroundColor: "#f9f9f9",
-                  padding: 12,
-                  borderRadius: 8,
-                  flexShrink: 1,
-                }}
-                elevation={0}
-              >
-                <ScrollView nestedScrollEnabled bounces={false}>
-                  <RenderCourseLinkText
-                    text={detailMeeting.description || t("no_description")}
-                    theme={theme}
-                    domain={selectedDomain}
-                    onLinkPress={() => setDetailMeeting(null)}
-                  />
-                </ScrollView>
-              </Surface>
-            </View>
-          </View>
-        </Dialog.ScrollArea>
-
-        <Dialog.Actions
-          style={{
-            flexDirection: "column",
-            alignItems: "stretch",
-            gap: 10,
-            padding: 20,
-            borderTopWidth: 1,
-            borderTopColor: "#eee",
-          }}
-        >
-          {!isEnded && isLive && (
-            <Button
-              mode="contained"
-              icon="login"
-              contentStyle={{ height: 48 }}
-              onPress={() => {
-                setDetailMeeting(null);
-                router.push({
-                  pathname: "/screens/ActiveCallScreen",
-                  params: {
-                    callId: detailMeeting.call_id,
-                    callType: detailMeeting.type,
-                  },
-                });
-              }}
-            >
-              {t("join_meeting")}
-            </Button>
-          )}
-
-          {!isEnded && !isLive && !isCreator && (
-            <Button mode="outlined" disabled style={{ borderColor: "#ccc" }}>
-              {t("waiting_for_host")}
-            </Button>
-          )}
-
-          {isCreator && (
-            <Surface
-              style={{
-                backgroundColor: "#fff3e0",
-                padding: 10,
-                borderRadius: 8,
-                marginTop: 5,
-              }}
-              elevation={0}
-            >
-              <Text
-                variant="labelSmall"
-                style={{
-                  color: "#f57c00",
-                  fontWeight: "bold",
-                  marginBottom: 10,
-                }}
-              >
-                {t("host_controls")}
-              </Text>
-              <View style={{ flexDirection: "row", gap: 10 }}>
-                {status === "scheduled" && (
-                  <Button
-                    mode="contained"
-                    buttonColor={canStart ? "#2e7d32" : "#ccc"}
-                    compact
-                    disabled={!canStart}
-                    style={{ flex: 1 }}
-                    onPress={() =>
-                      updateStatus(
-                        detailMeeting.id,
-                        "active",
-                        detailMeeting.title,
-                      )
-                    }
-                  >
-                    {canStart
-                      ? t("start_meeting")
-                      : t("too_early_to_start") || "Too Early to Start"}
-                  </Button>
-                )}
-
-                {status === "active" && (
-                  <Button
-                    mode="contained"
-                    buttonColor="#c62828"
-                    compact
-                    style={{ flex: 1 }}
-                    onPress={() =>
-                      handleEndMeeting(detailMeeting.id, detailMeeting.title)
-                    }
-                  >
-                    {t("end_meeting")}
-                  </Button>
-                )}
-
-                {status === "ended" && (
-                  <Button mode="outlined" disabled style={{ flex: 1 }}>
-                    {t("meeting_terminated")}
-                  </Button>
-                )}
-              </View>
-
-              <View
-                style={{
-                  flexDirection: "row",
-                  justifyContent: "flex-end",
-                  marginTop: 15,
-                }}
-              >
-                {!isEnded && (
-                  <IconButton
-                    icon="pencil"
-                    size={20}
-                    onPress={() => openEdit(detailMeeting)}
-                  />
-                )}
-                <IconButton
-                  icon="delete"
-                  size={20}
-                  iconColor="red"
-                  onPress={() => triggerDelete(detailMeeting.id)}
-                />
-              </View>
-            </Surface>
-          )}
-          <Button
-            onPress={() => setDetailMeeting(null)}
-            textColor="#666"
-            style={{ marginTop: 5 }}
-          >
-            {t("close")}
-          </Button>
-        </Dialog.Actions>
-      </View>
-    );
-  };
-
-  const MeetingCard = ({ item }: { item: any }) => {
-    const start = new Date(item.start_time);
-    const dateStr = start.toLocaleDateString();
-    const timeStr = start.toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    const status = item.status || "scheduled";
-    let icon =
-      item.type === "audio"
-        ? "microphone"
-        : item.type === "livestream"
-          ? "broadcast"
-          : "video";
-
-    return (
-      <TouchableOpacity
-        onPress={() => setDetailMeeting(item)}
-        activeOpacity={0.8}
-      >
-        <Surface
-          style={{
-            marginVertical: 6,
-            borderRadius: 8,
-            overflow: "hidden",
-            elevation: 2,
-            backgroundColor: "white",
-          }}
-        >
-          <View
-            style={{ flexDirection: "row", alignItems: "center", padding: 12 }}
-          >
-            <View
-              style={{ marginRight: 12, alignItems: "center", minWidth: 50 }}
-            >
-              <MaterialCommunityIcons
-                name={icon as any}
-                size={28}
-                color={theme.colors.primary}
-              />
-              <Text
-                variant="labelSmall"
-                style={{ marginTop: 4, color: "#666" }}
-              >
-                {item.duration}m
-              </Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text
-                variant="titleMedium"
-                numberOfLines={1}
-                style={{
-                  fontWeight: status === "active" ? "bold" : "normal",
-                  color: status === "active" ? theme.colors.primary : "black",
-                }}
-              >
-                {item.title}
-              </Text>
-              <Text variant="bodySmall" style={{ color: "#666" }}>
-                {dateStr} • {timeStr}
-              </Text>
-              {status === "active" && (
-                <Text
-                  variant="labelSmall"
-                  style={{ color: "green", fontWeight: "bold", marginTop: 2 }}
-                >
-                  ● {t("live_now")}
-                </Text>
-              )}
-            </View>
-            <MaterialCommunityIcons
-              name="chevron-right"
-              size={20}
-              color="#ccc"
-            />
-          </View>
-        </Surface>
-      </TouchableOpacity>
-    );
-  };
-
+  // --- RENDER ---
   return (
     <View style={{ flex: 1, backgroundColor: "#f4f7f9" }}>
       <Appbar.Header style={{ backgroundColor: theme.colors.surface }}>
@@ -864,63 +562,15 @@ export default function MeetingSchedulerScreen() {
       </Appbar.Header>
 
       <View style={{ flex: 1, flexDirection: "row" }}>
+        {/* DESKTOP SIDEBAR MODULARIZED */}
         {isDesktop && (
-          <Surface
-            style={{
-              width: 280,
-              borderRightWidth: 1,
-              borderColor: "#e0e0e0",
-              height: "100%",
-            }}
-          >
-            <ScrollView contentContainerStyle={{ padding: 10 }}>
-              <Text
-                variant="titleMedium"
-                style={{ fontWeight: "bold", marginBottom: 10, marginLeft: 8 }}
-              >
-                {t("projects")}
-              </Text>
-              {projects.map((p) => (
-                <List.Item
-                  key={p.id}
-                  title={p.title}
-                  right={() =>
-                    meetingCounts[p.domain_slug] ? (
-                      <Badge
-                        size={22}
-                        style={{
-                          alignSelf: "center",
-                          backgroundColor:
-                            selectedDomain === p.domain_slug
-                              ? theme.colors.primary
-                              : "#ccc",
-                        }}
-                      >
-                        {meetingCounts[p.domain_slug]}
-                      </Badge>
-                    ) : null
-                  }
-                  onPress={() => setSelectedDomain(p.domain_slug)}
-                  style={{
-                    borderRadius: 8,
-                    backgroundColor:
-                      selectedDomain === p.domain_slug
-                        ? theme.colors.primaryContainer
-                        : "transparent",
-                    marginBottom: 5,
-                  }}
-                  titleStyle={{
-                    color:
-                      selectedDomain === p.domain_slug
-                        ? theme.colors.primary
-                        : "#333",
-                    fontWeight:
-                      selectedDomain === p.domain_slug ? "bold" : "normal",
-                  }}
-                />
-              ))}
-            </ScrollView>
-          </Surface>
+          <ProjectSidebar
+            projects={projects}
+            selectedDomain={selectedDomain}
+            onSelect={setSelectedDomain}
+            counts={meetingCounts}
+            t={t}
+          />
         )}
 
         <View style={{ flex: 1, padding: isDesktop ? 20 : 10 }}>
@@ -949,7 +599,9 @@ export default function MeetingSchedulerScreen() {
                 <Divider style={{ marginBottom: 10 }} />
                 <FlatList
                   data={todo}
-                  renderItem={({ item }) => <MeetingCard item={item} />}
+                  renderItem={({ item }) => (
+                    <MeetingCard item={item} onPress={setDetailMeeting} t={t} />
+                  )}
                   ListEmptyComponent={
                     <Text
                       style={{
@@ -963,6 +615,7 @@ export default function MeetingSchedulerScreen() {
                   }
                 />
               </View>
+
               <View
                 style={{
                   flex: 1,
@@ -990,7 +643,9 @@ export default function MeetingSchedulerScreen() {
                 />
                 <FlatList
                   data={inProgress}
-                  renderItem={({ item }) => <MeetingCard item={item} />}
+                  renderItem={({ item }) => (
+                    <MeetingCard item={item} onPress={setDetailMeeting} t={t} />
+                  )}
                   ListEmptyComponent={
                     <Text
                       style={{
@@ -1004,6 +659,7 @@ export default function MeetingSchedulerScreen() {
                   }
                 />
               </View>
+
               <View
                 style={{
                   flex: 1,
@@ -1027,7 +683,9 @@ export default function MeetingSchedulerScreen() {
                 <Divider style={{ marginBottom: 10 }} />
                 <FlatList
                   data={done}
-                  renderItem={({ item }) => <MeetingCard item={item} />}
+                  renderItem={({ item }) => (
+                    <MeetingCard item={item} onPress={setDetailMeeting} t={t} />
+                  )}
                   ListEmptyComponent={
                     <Text
                       style={{
@@ -1066,11 +724,16 @@ export default function MeetingSchedulerScreen() {
                   ) : (
                     inProgress.map((m) => (
                       <View key={m.id} style={{ paddingHorizontal: 10 }}>
-                        <MeetingCard item={m} />
+                        <MeetingCard
+                          item={m}
+                          onPress={setDetailMeeting}
+                          t={t}
+                        />
                       </View>
                     ))
                   )}
                 </List.Accordion>
+
                 <List.Accordion
                   title={`${t("planned")} (${todo.length})`}
                   left={(props) => (
@@ -1079,10 +742,11 @@ export default function MeetingSchedulerScreen() {
                 >
                   {todo.map((m) => (
                     <View key={m.id} style={{ paddingHorizontal: 10 }}>
-                      <MeetingCard item={m} />
+                      <MeetingCard item={m} onPress={setDetailMeeting} t={t} />
                     </View>
                   ))}
                 </List.Accordion>
+
                 <List.Accordion
                   title={`${t("done")} (${done.length})`}
                   left={(props) => (
@@ -1092,7 +756,7 @@ export default function MeetingSchedulerScreen() {
                 >
                   {done.map((m) => (
                     <View key={m.id} style={{ paddingHorizontal: 10 }}>
-                      <MeetingCard item={m} />
+                      <MeetingCard item={m} onPress={setDetailMeeting} t={t} />
                     </View>
                   ))}
                 </List.Accordion>
@@ -1102,83 +766,20 @@ export default function MeetingSchedulerScreen() {
         </View>
       </View>
 
+      {/* MOBILE DRAWER MODULARIZED */}
       {!isDesktop && (
-        <Modal
+        <ProjectDrawer
           visible={isDrawerOpen}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setIsDrawerOpen(false)}
-        >
-          <TouchableWithoutFeedback onPress={() => setIsDrawerOpen(false)}>
-            <View
-              style={{
-                flex: 1,
-                backgroundColor: "rgba(0,0,0,0.5)",
-                flexDirection: "row",
-              }}
-            >
-              <TouchableWithoutFeedback>
-                <Surface
-                  style={{
-                    width: "80%",
-                    maxWidth: 300,
-                    height: "100%",
-                    backgroundColor: "white",
-                  }}
-                >
-                  <View
-                    style={{
-                      padding: 20,
-                      backgroundColor: theme.colors.primary,
-                    }}
-                  >
-                    <Text variant="titleLarge" style={{ color: "white" }}>
-                      {t("select_project")}
-                    </Text>
-                  </View>
-                  <ScrollView>
-                    {projects.map((p) => (
-                      <List.Item
-                        key={p.id}
-                        title={p.title}
-                        right={() =>
-                          meetingCounts[p.domain_slug] ? (
-                            <Badge
-                              size={22}
-                              style={{
-                                alignSelf: "center",
-                                backgroundColor:
-                                  selectedDomain === p.domain_slug
-                                    ? theme.colors.primary
-                                    : "#ccc",
-                              }}
-                            >
-                              {meetingCounts[p.domain_slug]}
-                            </Badge>
-                          ) : null
-                        }
-                        onPress={() => {
-                          setSelectedDomain(p.domain_slug);
-                          setIsDrawerOpen(false);
-                        }}
-                        left={(props) => (
-                          <List.Icon
-                            {...props}
-                            icon={
-                              selectedDomain === p.domain_slug
-                                ? "check"
-                                : "folder-outline"
-                            }
-                          />
-                        )}
-                      />
-                    ))}
-                  </ScrollView>
-                </Surface>
-              </TouchableWithoutFeedback>
-            </View>
-          </TouchableWithoutFeedback>
-        </Modal>
+          onDismiss={() => setIsDrawerOpen(false)}
+          projects={projects}
+          selectedDomain={selectedDomain}
+          onSelect={(dom: string) => {
+            setSelectedDomain(dom);
+            setIsDrawerOpen(false);
+          }}
+          counts={meetingCounts}
+          t={t}
+        />
       )}
 
       {user?.role === "admin" && (
@@ -1207,201 +808,106 @@ export default function MeetingSchedulerScreen() {
         </Tooltip>
       )}
 
+      {/* MODULAR DIALOGS */}
       <Portal>
-        <Dialog
+        <MeetingDetailDialog
           visible={!!detailMeeting}
           onDismiss={() => setDetailMeeting(null)}
-          style={{
-            width: isDesktop ? 500 : "90%",
-            alignSelf: "center",
-            maxHeight: "90%",
+          meeting={detailMeeting}
+          user={user}
+          t={t}
+          now={now}
+          onEdit={openEdit}
+          onDelete={triggerDelete}
+          onStatusUpdate={updateStatus}
+          onUpdateExpiry={handleUpdateExpiry}
+          onEndMeeting={handleEndMeeting}
+          onManualSync={handleManualSync}
+          onPlayRecording={async (meetingData) => {
+            setLoadingResource(true);
+            try {
+              const secureUrl = await db.getSecureImageUrl(
+                meetingData.recording_url,
+              );
+              if (secureUrl) {
+                setSignedResourceUrl(secureUrl);
+                setActiveResource({
+                  type: meetingData.type === "audio" ? "audio" : "video",
+                  title: meetingData.title,
+                });
+              }
+            } finally {
+              setLoadingResource(false);
+            }
           }}
-        >
-          {renderDetailContent()}
-        </Dialog>
-      </Portal>
+          onJoin={(meetingData) => {
+            Alert.alert(
+              t("recording_consent_title") || "Meeting Recording",
+              t("recording_consent_body") ||
+                "By joining, you agree that this meeting will be recorded as a video resource. Do you wish to proceed?",
+              [
+                {
+                  text: t("cancel"),
+                  style: "cancel",
+                },
+                {
+                  text: (
+                    <Text
+                      style={{
+                        color: "white",
+                        fontWeight: "bold",
+                        fontSize: 16,
+                      }}
+                    >
+                      {t("accept")}
+                    </Text>
+                  ) as any,
+                  onPress: () => {
+                    setDetailMeeting(null);
+                    router.push({
+                      pathname: "/screens/ActiveCallScreen",
+                      params: {
+                        callId: meetingData.call_id,
+                        callType: meetingData.type,
+                        domain: selectedDomain,
+                      },
+                    });
+                  },
+                },
+              ],
+            );
+          }}
+          loadingResource={loadingResource}
+          isSyncing={isSyncingRecording}
+        />
 
-      <Portal>
-        <Dialog
+        <MeetingFormDialog
           visible={createVisible}
           onDismiss={() => setCreateVisible(false)}
-          style={{ width: isDesktop ? 500 : "90%", alignSelf: "center" }}
-        >
-          <Dialog.Title>
-            {editingId ? t("edit_meeting") : t("schedule_meeting")}
-          </Dialog.Title>
-          <Dialog.ScrollArea style={{ paddingHorizontal: 20 }}>
-            <ScrollView contentContainerStyle={{ paddingVertical: 10 }}>
-              <Text
-                variant="labelMedium"
-                style={{ fontWeight: "bold", marginBottom: 5 }}
-              >
-                {t("select_project")}
-              </Text>
-              <TouchableOpacity
-                activeOpacity={0.7}
-                onPress={() => setProjectSelectorVisible(true)}
-                style={{ marginBottom: 15 }}
-              >
-                <TextInput
-                  mode="outlined"
-                  value={
-                    projects.find((p) => p.domain_slug === targetDomain)
-                      ?.title || ""
-                  }
-                  editable={false}
-                  pointerEvents="none"
-                  right={<TextInput.Icon icon="chevron-down" />}
-                />
-              </TouchableOpacity>
+          onSave={handleSave}
+          isSaving={isSaving}
+          t={t}
+          projects={projects}
+          editingId={editingId}
+          projectSelectorVisible={projectSelectorVisible}
+          setProjectSelectorVisible={setProjectSelectorVisible}
+          form={{
+            title,
+            setTitle,
+            description,
+            setDescription,
+            type,
+            setType,
+            date,
+            setDate,
+            duration,
+            setDuration,
+            targetDomain,
+            setTargetDomain,
+          }}
+        />
 
-              <Portal>
-                <Dialog
-                  visible={projectSelectorVisible}
-                  onDismiss={() => setProjectSelectorVisible(false)}
-                  style={{
-                    maxHeight: height * 0.7,
-                    width: isDesktop ? 500 : "90%",
-                    alignSelf: "center",
-                  }}
-                >
-                  <Dialog.Title>{t("select_project")}</Dialog.Title>
-                  <Dialog.ScrollArea style={{ paddingHorizontal: 0 }}>
-                    <ScrollView>
-                      {projects.map((p) => {
-                        const isSelected = targetDomain === p.domain_slug;
-                        return (
-                          <List.Item
-                            key={p.id}
-                            title={p.title}
-                            onPress={() => {
-                              setTargetDomain(p.domain_slug);
-                              setProjectSelectorVisible(false);
-                            }}
-                            style={{
-                              backgroundColor: isSelected
-                                ? theme.colors.primaryContainer
-                                : "transparent",
-                              borderBottomWidth: 1,
-                              borderBottomColor: "#eee",
-                            }}
-                            titleStyle={{
-                              color: isSelected
-                                ? theme.colors.primary
-                                : theme.colors.onSurface,
-                              fontWeight: isSelected ? "bold" : "normal",
-                            }}
-                            left={(props) => (
-                              <List.Icon
-                                {...props}
-                                icon={
-                                  isSelected ? "folder-check" : "folder-outline"
-                                }
-                                color={
-                                  isSelected ? theme.colors.primary : "#757575"
-                                }
-                              />
-                            )}
-                            right={(props) =>
-                              isSelected ? (
-                                <List.Icon
-                                  {...props}
-                                  icon="check"
-                                  color={theme.colors.primary}
-                                />
-                              ) : null
-                            }
-                          />
-                        );
-                      })}
-                    </ScrollView>
-                  </Dialog.ScrollArea>
-                  <Dialog.Actions>
-                    <Button onPress={() => setProjectSelectorVisible(false)}>
-                      {t("close")}
-                    </Button>
-                  </Dialog.Actions>
-                </Dialog>
-              </Portal>
-
-              <TextInput
-                label={t("title")}
-                value={title}
-                onChangeText={setTitle}
-                mode="outlined"
-                style={{ marginBottom: 10 }}
-              />
-
-              <View style={{ marginBottom: 10 }}>
-                <TextInput
-                  label={t("description")}
-                  value={description}
-                  onChangeText={setDescription}
-                  mode="outlined"
-                  multiline
-                  numberOfLines={5}
-                  style={{ height: 120, backgroundColor: theme.colors.surface }}
-                  contentStyle={{ textAlignVertical: "top", paddingTop: 10 }}
-                />
-              </View>
-
-              <View style={{ flexDirection: "row", gap: 10 }}>
-                <View style={{ flex: 1 }}>
-                  <PlatformDatePicker
-                    label={t("date")}
-                    value={date}
-                    mode="date"
-                    onChange={setDate}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <PlatformDatePicker
-                    label={t("time")}
-                    value={date}
-                    mode="time"
-                    onChange={setDate}
-                  />
-                </View>
-              </View>
-
-              <TextInput
-                label={`${t("duration")} (min)`}
-                value={duration}
-                onChangeText={setDuration}
-                mode="outlined"
-                keyboardType="numeric"
-                style={{ marginBottom: 15 }}
-              />
-
-              <SegmentedButtons
-                value={type}
-                onValueChange={setType}
-                buttons={[
-                  { value: "video", label: t("video") },
-                  { value: "audio", label: t("audio") },
-                  { value: "livestream", label: t("stream") },
-                ]}
-              />
-            </ScrollView>
-          </Dialog.ScrollArea>
-          <Dialog.Actions>
-            <Button onPress={() => setCreateVisible(false)} disabled={isSaving}>
-              {t("cancel")}
-            </Button>
-            <Button
-              onPress={handleSave}
-              mode="contained"
-              loading={isSaving}
-              disabled={isSaving}
-            >
-              {t("save")}
-            </Button>
-          </Dialog.Actions>
-        </Dialog>
-      </Portal>
-
-      {/* --- CONFIRM DELETE MEETING DIALOG (Fix for Web) --- */}
-      <Portal>
+        {/* --- CONFIRM DELETE MEETING DIALOG --- */}
         <Dialog
           visible={deleteConfirmVisible}
           onDismiss={() => setDeleteConfirmVisible(false)}
@@ -1442,10 +948,8 @@ export default function MeetingSchedulerScreen() {
             </Button>
           </Dialog.Actions>
         </Dialog>
-      </Portal>
 
-      {/* --- CONFIRM END MEETING DIALOG --- */}
-      <Portal>
+        {/* --- CONFIRM END MEETING DIALOG --- */}
         <Dialog
           visible={endMeetingVisible}
           onDismiss={() => setEndMeetingVisible(false)}
@@ -1484,6 +988,22 @@ export default function MeetingSchedulerScreen() {
           </Dialog.Actions>
         </Dialog>
       </Portal>
+
+      <Modal
+        visible={!!activeResource}
+        animationType="slide"
+        transparent={false}
+      >
+        {activeResource && (
+          <ResourceViewer
+            activeResource={activeResource}
+            setActiveResource={setActiveResource}
+            signedResourceUrl={signedResourceUrl}
+            loadingContent={loadingResource}
+            t={t}
+          />
+        )}
+      </Modal>
     </View>
   );
 }

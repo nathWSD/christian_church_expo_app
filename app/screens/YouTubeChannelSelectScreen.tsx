@@ -59,7 +59,7 @@ export default function YouTubeChannelSelectScreen() {
         const results = await Promise.all(promises);
         setChannelData(results);
       } catch (e) {
-        console.error("Error fetching channels", e);
+        //console.error("Error fetching channels", e);
       } finally {
         setLoading(false);
       }

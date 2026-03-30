@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Alert } from "react-native";
 import { db } from "../data_base/supabaseClient";
 
-export function useCourseSubmissions(user: any, activeExercise: any, refreshSubmissions: any, t: any) {
+export function useCourseSubmissions(user: any, activeExercise: any, refreshSubmissions: any, t: any,  domain: string) {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
 
@@ -26,7 +26,7 @@ export function useCourseSubmissions(user: any, activeExercise: any, refreshSubm
     const interval = setInterval(() => setUploadProgress((prev) => (prev >= 0.9 ? 0.9 : prev + 0.1)), 300);
 
     try {
-      const success = await db.submitExercise(activeExercise.id, user.user_id, user.full_name, file.uri, type);
+      const success = await db.submitExercise(activeExercise.id, user.user_id, user.full_name, file.uri, type, domain);
       clearInterval(interval);
       setUploadProgress(1.0);
       if (success) {
@@ -52,7 +52,7 @@ export function useCourseSubmissions(user: any, activeExercise: any, refreshSubm
       if (editingSubmissionId) {
         success = await db.updateSubmissionContent(editingSubmissionId, textSubmission);
       } else {
-        success = await db.submitExercise(activeExercise.id, user.user_id, user.full_name, textSubmission, "text");
+        success = await db.submitExercise(activeExercise.id, user.user_id, user.full_name, textSubmission, "text",  domain);
       }
       setUploadProgress(1.0);
       if (success) {

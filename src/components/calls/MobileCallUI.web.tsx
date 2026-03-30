@@ -4,19 +4,57 @@ import {
   useCall,
   useCallStateHooks,
 } from "@stream-io/video-react-sdk";
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Animated,
+  Dimensions,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
+  TouchableWithoutFeedback,
   View,
 } from "react-native";
 import { useAuth } from "../../context/AuthContext";
 import { useTranslation } from "../../hooks/useTranslation";
+
+const { height } = Dimensions.get("window");
+
+const FloatingEmoji = ({ emoji, user }: { emoji: string; user: string }) => {
+  const animatedValue = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.timing(animatedValue, {
+      toValue: 1,
+      duration: 2500,
+      useNativeDriver: false,
+    }).start();
+  }, []);
+
+  const translateY = animatedValue.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -height - 100],
+  });
+  const opacity = animatedValue.interpolate({
+    inputRange: [0, 0.8, 1],
+    outputRange: [1, 1, 0],
+  });
+
+  return (
+    <Animated.View
+      style={[
+        styles.floatingEmojiContainer,
+        { opacity, transform: [{ translateY }] },
+      ]}
+    >
+      <Text style={styles.floatingEmojiText}>{emoji}</Text>
+      <Text style={styles.floatingEmojiUser}>{user}</Text>
+    </Animated.View>
+  );
+};
 
 interface MobileCallUIProps {
   handleHangup: () => void;
@@ -26,6 +64,12 @@ interface MobileCallUIProps {
   sendMessage: () => void;
   unreadCount: number;
   resetUnread: () => void;
+  raisedHands: string[];
+  toggleHand: () => void;
+  emojis: { id: string; emoji: string; user: string }[];
+  sendEmoji: (emoji: string) => void;
+  screenShareGrants: string[];
+  toggleScreenShareGrant: (userId: string) => void;
 }
 
 export default function MobileCallUI({
@@ -36,24 +80,41 @@ export default function MobileCallUI({
   sendMessage,
   unreadCount,
   resetUnread,
+  raisedHands,
+  toggleHand,
+  emojis,
+  sendEmoji,
+  screenShareGrants,
+  toggleScreenShareGrant,
 }: MobileCallUIProps) {
   const { t } = useTranslation();
   const { user } = useAuth();
   const [chatOpen, setChatOpen] = useState(false);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const scrollViewRef = useRef<ScrollView>(null);
 
   const call = useCall();
   const {
-    useParticipants,
     useCameraState,
     useMicrophoneState,
+    useParticipants,
     useCallCallingState,
+    useScreenShareState,
   } = useCallStateHooks();
-
-  const participants = useParticipants();
   const { status: camStatus } = useCameraState();
   const { status: micStatus } = useMicrophoneState();
+  const { status: screenShareStatus } = useScreenShareState();
+
+  const participants = useParticipants();
   const callingState = useCallCallingState();
+
+  const toggleScreenShare = async () => {
+    try {
+      if (call) await call.screenShare.toggle();
+    } catch (e) {
+      //console.warn("Screen share error:", e);
+    }
+  };
 
   const toggleChat = () => {
     setChatOpen(!chatOpen);
@@ -87,34 +148,133 @@ export default function MobileCallUI({
   }
 
   const renderVideoGrid = () => {
-    const safeParticipants = participants.filter((p) => p && p.sessionId);
-    if (safeParticipants.length === 0) return null;
+    let safeParticipants = participants.filter((p) => p && p.sessionId);
+
+    const screenShareParticipant = safeParticipants.find((p) => {
+      const tracks = p.publishedTracks || [];
+      return (
+        tracks.includes(3 as any) || tracks.includes("screenShareTrack" as any)
+      );
+    });
+
+    if (screenShareParticipant) {
+      return (
+        <View
+          style={{
+            flex: 1,
+            flexDirection: "column",
+            width: "100%",
+            paddingBottom: 100,
+          }}
+        >
+          <View style={{ flex: 3, padding: 10 }}>
+            <View
+              style={{
+                flex: 1,
+                backgroundColor: "#111",
+                borderRadius: 12,
+                overflow: "hidden",
+              }}
+            >
+              <ParticipantView
+                key={`sharing-web-${screenShareParticipant.sessionId}-${screenShareParticipant.publishedTracks?.join("-")}`}
+                participant={screenShareParticipant}
+                trackType={"screenShareTrack" as any}
+              />
+            </View>
+          </View>
+
+          <View style={{ height: 150 }}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ paddingHorizontal: 10, gap: 10 }}
+            >
+              {safeParticipants.map((p) => (
+                <View
+                  key={`mini-web-${p.sessionId}`}
+                  style={{
+                    width: 140,
+                    height: "100%",
+                    borderRadius: 12,
+                    overflow: "hidden",
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <ParticipantView participant={p} />
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+          </View>
+        </View>
+      );
+    }
+
+    const count = safeParticipants.length;
+    if (count === 0) return null;
 
     return (
-      <View style={styles.gridContainer}>
-        {safeParticipants.map((p, index) => {
-          const count = safeParticipants.length;
-          let itemStyle: any = { width: "50%", height: "50%" };
-          if (count === 1) itemStyle = { width: "100%", height: "100%" };
-          else if (count === 2) itemStyle = { width: "100%", height: "50%" };
-          else if (count === 3) {
-            if (index === 0) itemStyle = { width: "100%", height: "50%" };
-            else itemStyle = { width: "50%", height: "50%" };
-          }
+      <ScrollView contentContainerStyle={styles.gridContainer}>
+        {safeParticipants.map((p) => {
+          let itemStyle: any = { width: "48%", height: 250, margin: "1%" };
+          if (count === 1)
+            itemStyle = {
+              width: "100%",
+              height: height * 0.85,
+              marginVertical: "1%",
+            };
+          else if (count === 2)
+            itemStyle = {
+              width: "100%",
+              height: height * 0.4,
+              marginVertical: "1%",
+            };
+
+          const hasHandRaised = raisedHands.includes(p.userId);
 
           return (
-            <View key={p.sessionId} style={[styles.gridItem, itemStyle]}>
-              <ParticipantView participant={p} />
+            <View
+              key={p.sessionId}
+              style={[
+                styles.gridItem,
+                itemStyle,
+                { borderRadius: 12, overflow: "hidden" },
+              ]}
+            >
+              <View style={{ flex: 1 }}>
+                <ParticipantView participant={p} />
+              </View>
+
+              {hasHandRaised && (
+                <View style={styles.raisedHandIndicatorOverlay}>
+                  <MaterialCommunityIcons
+                    name="hand-back-right"
+                    size={24}
+                    color="#FFD700"
+                  />
+                </View>
+              )}
             </View>
           );
         })}
-      </View>
+      </ScrollView>
     );
   };
+
+  const isMyHandRaised = raisedHands.includes(user?.user_id || "");
+  const canShareScreen =
+    user?.role === "admin" || screenShareGrants.includes(user?.user_id || "");
 
   return (
     <View style={styles.container}>
       <View style={styles.videoGridFill}>{renderVideoGrid()}</View>
+
+      <View style={styles.floatingEmojisContainer} pointerEvents="none">
+        {emojis.map((e) => (
+          <FloatingEmoji key={e.id} emoji={e.emoji} user={e.user} />
+        ))}
+      </View>
 
       <View style={[styles.topOverlay, { top: 20 }]}>
         <TouchableOpacity style={styles.topBtn} onPress={handleHangup}>
@@ -124,7 +284,27 @@ export default function MobileCallUI({
       </View>
 
       <View style={styles.bottomOverlay}>
-        <View style={styles.controlsPill}>
+        {emojiPickerOpen && (
+          <View style={styles.emojiPicker}>
+            {["👍", "❤️", "😂", "👏", "🎉"].map((emj) => (
+              <TouchableOpacity
+                key={emj}
+                onPress={() => {
+                  sendEmoji(emj);
+                  setEmojiPickerOpen(false);
+                }}
+              >
+                <Text style={styles.emojiTextBtn}>{emj}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.controlsPill}
+        >
           <TouchableOpacity onPress={toggleChat} style={styles.controlBtn}>
             <MaterialCommunityIcons
               name="chat-processing"
@@ -151,6 +331,52 @@ export default function MobileCallUI({
               color={micStatus === "enabled" ? "white" : "red"}
             />
           </TouchableOpacity>
+
+          {canShareScreen && (
+            <TouchableOpacity
+              onPress={toggleScreenShare}
+              style={[
+                styles.controlBtn,
+                screenShareStatus === "enabled" && {
+                  backgroundColor: "rgba(0, 122, 255, 0.4)",
+                },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name={
+                  screenShareStatus === "enabled"
+                    ? "monitor-share"
+                    : "monitor-off"
+                }
+                size={24}
+                color={screenShareStatus === "enabled" ? "#007AFF" : "white"}
+              />
+            </TouchableOpacity>
+          )}
+
+          <TouchableOpacity
+            onPress={toggleHand}
+            style={[
+              styles.controlBtn,
+              isMyHandRaised && { backgroundColor: "rgba(255, 215, 0, 0.4)" },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="hand-back-right"
+              size={24}
+              color={isMyHandRaised ? "#FFD700" : "white"}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setEmojiPickerOpen(!emojiPickerOpen)}
+            style={styles.controlBtn}
+          >
+            <MaterialCommunityIcons
+              name="emoticon-outline"
+              size={24}
+              color="white"
+            />
+          </TouchableOpacity>
           <TouchableOpacity style={styles.hangupBtn} onPress={handleHangup}>
             <MaterialCommunityIcons
               name="phone-hangup"
@@ -158,11 +384,15 @@ export default function MobileCallUI({
               color="white"
             />
           </TouchableOpacity>
-        </View>
+        </ScrollView>
       </View>
 
+      {/* FINAL RESPONSIVE CHAT UI */}
       {chatOpen && (
         <View style={styles.chatOverlayWrapper}>
+          <TouchableWithoutFeedback onPress={() => setChatOpen(false)}>
+            <View style={StyleSheet.absoluteFill} />
+          </TouchableWithoutFeedback>
           <View style={styles.chatContainer}>
             <View style={styles.chatHeader}>
               <Text style={styles.chatTitle}>{t("chat_open")}</Text>
@@ -199,20 +429,6 @@ export default function MobileCallUI({
                       <Text style={isMe ? styles.textMe : styles.textOther}>
                         {m.text}
                       </Text>
-                      {/* ADDED TIMESTAMPS */}
-                      <Text
-                        style={[
-                          { fontSize: 9, marginTop: 4, alignSelf: "flex-end" },
-                          isMe
-                            ? { color: "rgba(255,255,255,0.7)" }
-                            : { color: "#888" },
-                        ]}
-                      >
-                        {new Date(m.time).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </Text>
                     </View>
                   </View>
                 );
@@ -223,7 +439,7 @@ export default function MobileCallUI({
                 style={styles.input}
                 value={chatText}
                 onChangeText={setChatText}
-                placeholder={"type_input_call"}
+                placeholder={t("type_input_call")}
                 onSubmitEditing={sendMessage}
                 blurOnSubmit={false}
               />
@@ -250,13 +466,20 @@ const styles = StyleSheet.create({
     paddingBottom: 80,
   },
   gridContainer: {
-    flex: 1,
     flexDirection: "row",
     flexWrap: "wrap",
-    alignContent: "center",
-    justifyContent: "center",
+    alignContent: "flex-start",
+    paddingBottom: 100,
   },
-  gridItem: { padding: 4 },
+  gridItem: { padding: 4, borderRadius: 12, overflow: "hidden" },
+  raisedHandIndicatorOverlay: {
+    position: "absolute",
+    top: 10,
+    right: 10,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    borderRadius: 20,
+    padding: 6,
+  },
   topOverlay: {
     position: "absolute",
     left: 20,
@@ -279,12 +502,11 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     marginLeft: 4,
   },
-
   bottomOverlay: {
     position: "absolute",
     left: 0,
     right: 0,
-    bottom: 35, // HIGHER: Clears the Safari bottom navigation bar!
+    bottom: 35,
     alignItems: "center",
     zIndex: 10,
   },
@@ -295,6 +517,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
     borderRadius: 35,
     gap: 10,
+    alignItems: "center",
   },
   controlBtn: {
     width: 46,
@@ -326,21 +549,72 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   badgeText: { color: "white", fontSize: 10, fontWeight: "bold" },
-
-  chatOverlayWrapper: {
-    ...StyleSheet.absoluteFillObject,
-    zIndex: 999,
-    justifyContent: "center", // CENTERED: Hovers perfectly in the middle, away from notch/keyboard
+  emojiPicker: {
+    flexDirection: "row",
+    backgroundColor: "rgba(30, 30, 30, 0.95)",
+    padding: 10,
+    borderRadius: 25,
+    marginBottom: 10,
+    gap: 15,
+  },
+  emojiTextBtn: { fontSize: 28, cursor: "pointer" as any },
+  floatingEmojisContainer: {
+    position: "absolute",
+    bottom: 120,
+    right: 20,
+    width: 60,
+    height: 250,
+    zIndex: 5,
+  },
+  floatingEmojiContainer: {
+    position: "absolute",
+    bottom: 0,
     alignItems: "center",
-    backgroundColor: "rgba(0,0,0,0.6)",
+  },
+  floatingEmojiText: { fontSize: 40 },
+  floatingEmojiUser: {
+    color: "white",
+    fontSize: 10,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    paddingHorizontal: 4,
+    borderRadius: 4,
+    marginTop: 2,
+    overflow: "hidden",
+  },
+
+  // UPDATED RESPONSIVE CHAT OVERLAY
+  chatOverlayWrapper: {
+    // 1. On Web, 'fixed' locks it to the screen so the browser CANNOT scroll it away
+    ...Platform.select({
+      web: { position: "fixed" as any },
+      default: { ...StyleSheet.absoluteFillObject },
+    }),
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 9999,
+    // 2. Change from flex-start to flex-end so it sits at the absolute bottom
+    justifyContent: "flex-end",
+    alignItems: "center",
+    backgroundColor: "rgba(0,0,0,0.5)", // Darken the background slightly
   },
   chatContainer: {
-    width: "90%",
-    height: "70%",
-    maxHeight: 450,
-    backgroundColor: "rgba(255, 255, 255, 0.95)",
-    borderRadius: 16,
+    width: "100%",
+    maxWidth: 500, // Keeps it from looking weird if the phone is landscape
+    // 3. Make it small/collapsed as requested (e.g., 45% of the screen)
+    height: "45%",
+    backgroundColor: "#fff",
+    borderTopLeftRadius: 20, // Curve the top edges like a bottom sheet
+    borderTopRightRadius: 20,
     padding: 12,
+    // 4. Ensure there is padding at the bottom so the input isn't cut off
+    paddingBottom: Platform.OS === "web" ? 20 : 12,
+    display: "flex",
+    flexDirection: "column",
+    shadowColor: "#000",
+    shadowOpacity: 0.5,
+    shadowRadius: 10,
   },
   chatHeader: {
     flexDirection: "row",
@@ -350,9 +624,15 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
     marginBottom: 8,
   },
-  chatTitle: { fontWeight: "bold", fontSize: 16 },
-  messageList: { flex: 1, marginBottom: 10 },
-  inputArea: { flexDirection: "row", alignItems: "center", gap: 8 },
+  chatTitle: { fontWeight: "bold", fontSize: 16, color: "black" },
+  messageList: { flex: 1 },
+  inputArea: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 10,
+    paddingBottom: 5,
+  },
   input: {
     flex: 1,
     borderWidth: 1,
@@ -361,14 +641,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
     paddingVertical: 10,
     outlineStyle: "none" as any,
+    fontSize: 14,
   },
   sendBtn: {
     backgroundColor: "#007bff",
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
+    cursor: "pointer" as any,
   },
   bubbleWrapper: { marginVertical: 4, maxWidth: "85%" },
   senderNameLabel: {

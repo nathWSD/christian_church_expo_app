@@ -6,6 +6,7 @@ import { Dimensions, Platform, StyleSheet, View } from "react-native";
 import {
   ActivityIndicator,
   Appbar,
+  Menu,
   Text,
   Tooltip,
   useTheme,
@@ -33,9 +34,11 @@ import GradingDialog from "./CourseScreen/Dialogs/GradingDialog";
 // Assuming you extracted ExerciseEditorDialog too based on step 1
 import { useSmartRouter } from "@/hooks/useSmartRouter";
 import { CustomAlert as Alert } from "../../src/components/ui/CustomAlert";
+import CertificateGeneratorDialog from "./CourseScreen/Dialogs/CertificateGeneratorDialog";
 import ExerciseEditorDialog from "./CourseScreen/Dialogs/ExerciseEditorDialog";
 import ExerciseSolutionDialog from "./CourseScreen/Dialogs/ExerciseSolutionDialog";
 import NoticeDialog from "./CourseScreen/Dialogs/NoticeDialog";
+import StudentProgressDashboard from "./CourseScreen/Dialogs/StudentProgressDashboard";
 
 const isDesktop = Dimensions.get("window").width > 800;
 
@@ -84,6 +87,8 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
   const [tempFiles, setTempFiles] = useState<any[]>([]);
   const [enableExpiry, setEnableExpiry] = useState(false);
   const [expiryDate, setExpiryDate] = useState(new Date());
+  const [enableVisibility, setEnableVisibility] = useState(false);
+  const [visibilityDate, setVisibilityDate] = useState(new Date());
 
   const [deleteCourseDialogVisible, setDeleteCourseDialogVisible] =
     useState(false);
@@ -131,6 +136,13 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [solutionDialogVisible, setSolutionDialogVisible] = useState(false);
+  const [certificateDialogVisible, setCertificateDialogVisible] =
+    useState(false);
+  const [myCertificateUrl, setMyCertificateUrl] = useState<string | null>(null);
+  const [progressDialogVisible, setProgressDialogVisible] = useState(false);
+  const [headerMenuVisible, setHeaderMenuVisible] = useState(false);
+  const menuLock = useRef(false);
+
   // ==========================================
   // 2. EXTRACTED CUSTOM HOOKS
   // ==========================================
@@ -160,7 +172,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     setIsUploading,
     handleSubmitSolution,
     handleSubmitTextSolution,
-  } = useCourseSubmissions(user, activeExercise, refreshSubmissions, t);
+  } = useCourseSubmissions(user, activeExercise, refreshSubmissions, t, domain);
 
   // ==========================================
   // 3. EFFECTS (Deep Linking & URL Signing)
@@ -190,14 +202,23 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
   useEffect(() => {
     let isMounted = true;
     const signUrl = async () => {
-      if (!activeResource || !activeResource.path) {
+      if (
+        !activeResource ||
+        (!activeResource.path && !activeResource.content)
+      ) {
         setSignedResourceUrl(null);
         return;
       }
 
-      // --- NEW: Bypass signing for YouTube links ---
-      if (activeResource.type === "youtube") {
-        setSignedResourceUrl(activeResource.path); // Just use the raw URL
+      // --- NEW: BYPASS SIGNING FOR LOCAL PREVIEWS & YOUTUBE ---
+      const path = activeResource.path || "";
+      if (
+        activeResource.type === "youtube" ||
+        path.startsWith("blob:") ||
+        path.startsWith("file:") ||
+        path.startsWith("content:")
+      ) {
+        setSignedResourceUrl(path);
         return;
       }
 
@@ -217,6 +238,23 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     };
   }, [activeResource]);
 
+  useEffect(() => {
+    const fetchCert = async () => {
+      // Safely check if user exists and is a student
+      if (user && user.role !== "admin") {
+        const url = await db.getMyCertificate(
+          user.user_id,
+          "Full Curriculum",
+          domain,
+        );
+        setMyCertificateUrl(url);
+      } else {
+        setMyCertificateUrl(null);
+      }
+    };
+    fetchCert();
+  }, [user, domain]); // Removed selectedCourse dependency
+
   // ==========================================
   // 4. CORE FUNCTIONS (Preserved exactly as they were)
   // ==========================================
@@ -227,46 +265,77 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     if (deepLinkProcessed.current === id) return;
     deepLinkProcessed.current = id;
 
-    // --- FIX: CLOSE DRAWER IMMEDIATELY ---
-    if (!isDesktop) {
-      setDrawerOpen(false);
-    }
-
+    if (!isDesktop) setDrawerOpen(false);
     setLoadingContent(true);
 
     try {
       const listPromise = fetchCourses();
+      if (type === "certificate") {
+        await listPromise;
+
+        if (user) {
+          const certUrl = await db.getMyCertificate(
+            user.user_id,
+            "Full Curriculum",
+            domain,
+          );
+
+          if (certUrl) {
+            setActiveResource({
+              id: "certificate_view",
+              title: `${t("my_certificate") || "My Certificate"} - ${title}`,
+              type: "pdf",
+              path: certUrl,
+            });
+            setPdfViewMode("pdf");
+            setActiveExercise(null);
+            setLoadingContent(false);
+            return;
+          }
+        }
+      }
       let resource = null;
       let exercise = null;
 
-      if (type === "course") {
-        resource = await db.getCourseResourceById(id);
-      } else if (type === "exercise") {
-        exercise = await db.getExerciseById(id);
-      }
+      if (type === "course") resource = await db.getCourseResourceById(id);
+      else if (type === "exercise") exercise = await db.getExerciseById(id);
 
       await listPromise;
 
-      // --- SAFETY CHECK (REPLACED ALERT WITH SHOWNOTICE) ---
       if (!resource && !exercise) {
         setLoadingContent(false);
         showNotice(
           t("notice") || "Not Found",
-          t("content_no_longer_available") ||
-            "This material has been removed or deleted.",
+          t("content_no_longer_available") || "This material has been removed.",
           "delete-variant",
         );
         return;
       }
 
-      // --- EXPIRY CHECK (REPLACED ALERT WITH SHOWNOTICE) ---
+      // --- VISIBILITY & EXPIRY CHECK ---
       if (type === "course" && resource) {
         const now = new Date();
+        const isAdmin = user?.role === "admin";
+
+        // NEW: Check if visible yet
+        if (
+          resource.visible_from &&
+          new Date(resource.visible_from) > now &&
+          !isAdmin
+        ) {
+          setLoadingContent(false);
+          const dateStr = new Date(resource.visible_from).toLocaleString();
+          showNotice(
+            t("not_yet_visible") || "Not Yet Visible",
+            `${t("course_visible_from") || "This material will be visible from"}: ${dateStr}`,
+            "clock-outline",
+          );
+          return;
+        }
+
         const expiryDate = resource.expires_at
           ? new Date(resource.expires_at)
           : null;
-        const isAdmin = user?.role === "admin";
-
         if (expiryDate && expiryDate < now && !isAdmin) {
           setLoadingContent(false);
           showNotice(
@@ -278,7 +347,6 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
           return;
         }
 
-        // --- SUCCESS: LOAD CONTENT ---
         setSidebarMode("files");
         setSelectedCourse(resource.course_name);
         setActiveResource(resource);
@@ -298,7 +366,6 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       setLoadingContent(false);
       showNotice(t("error"), t("error_try_again"), "alert-circle");
     } finally {
-      // Small delay ensures the UI is ready to render the document or notice
       setTimeout(() => setLoadingContent(false), 300);
     }
   };
@@ -318,17 +385,30 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
   };
 
   const handleResourceSelect = async (res: any) => {
-    setActiveResource(res); // Triggers useEffect to sign URL
+    // --- NEW: VISIBILITY CHECK ---
+    const now = new Date();
+    const isAdmin = user?.role === "admin";
+
+    if (res.visible_from && new Date(res.visible_from) > now && !isAdmin) {
+      const dateStr = new Date(res.visible_from).toLocaleString();
+      showNotice(
+        t("not_yet_visible") || "Not Yet Visible",
+        `${t("course_visible_from") || "This material will be visible from"}: ${dateStr}`,
+        "clock-outline",
+      );
+      return; // Stop. Do not open file.
+    }
+
+    setActiveResource(res);
     setActiveExercise(null);
     setJsonContent(null);
-    setPdfViewMode("pdf"); // Default to PDF view when opening new file
+    setPdfViewMode("pdf");
     if (!isDesktop) setDrawerOpen(false);
 
     if (res.type === "pdf") {
       try {
         const content = await db.getCourseContentJson(res.id);
         if (content) setJsonContent(normalizeJson(content));
-        // If no JSON content, the renderer will use signedResourceUrl fallback
       } catch (e) {
         Alert.alert(t("error"), t("error_try_again"));
       }
@@ -345,10 +425,31 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     setSubmissions(subs);
   };
 
+  const handleViewMyCertificate = () => {
+    if (myCertificateUrl) {
+      setActiveResource({
+        id: "certificate_view",
+        // FIX: Use 'title' (the prop) instead of 'selectedCourse' (the state)
+        title: `${t("my_certificate") || "My Certificate"} - ${title}`,
+        type: "pdf",
+        path: myCertificateUrl,
+      });
+      setPdfViewMode("pdf");
+    } else {
+      Alert.alert(
+        t("not_available") || "Not Available",
+        t("cert_not_generated") ||
+          "Your certificate has not been generated yet.",
+      );
+    }
+  };
+
   const handleSaveSolution = async (
     items: any[],
     availableDate: Date,
     expiryDate: Date | null,
+    excludeNonSubmitters: boolean,
+    excludedUsers: any[],
   ) => {
     if (!activeExercise || !user) return;
     setIsUploading(true);
@@ -358,10 +459,8 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       const finalItems = [];
       const total = items.length;
 
-      // Loop only processes files, does NOT send emails
       for (let i = 0; i < total; i++) {
         const item = items[i];
-
         if (item.type === "text" || item.isExisting) {
           finalItems.push(item);
         } else {
@@ -375,9 +474,8 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
           if (!publicUrl) throw new Error("Upload failed for " + item.name);
 
           let parsedData = null;
-          if (item.type === "pdf") {
+          if (item.type === "pdf")
             parsedData = await db.parsePdfOnServer(publicUrl);
-          }
 
           finalItems.push({
             id: item.id,
@@ -394,43 +492,49 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       const availStr = availableDate.toISOString();
       const expStr = expiryDate ? expiryDate.toISOString() : null;
 
+      // Save to DB
       const success = await db.saveExerciseSolution(
         activeExercise.id,
         jsonStr,
         availStr,
         expStr,
+        excludeNonSubmitters,
+        excludedUsers,
       );
 
       if (success) {
         setProgress(1.0);
 
-        // 1. Helper to format dates consistently
+        // --- Calculate Target Audience for Broadcast ---
+        let targetUserIds: string[] = [];
+        let excludedUserIds = excludedUsers.map((u) => u.user_id);
+
+        if (excludeNonSubmitters) {
+          // If true, ONLY send to users who submitted something.
+          const submitterIds = [...new Set(submissions.map((s) => s.user_id))];
+          targetUserIds = submitterIds;
+        }
+
         const formatReadable = (d: Date) =>
           d.toLocaleDateString() +
           " " +
-          d.toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          });
-
-        // 2. Prepare the date range string
+          d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         const startStr = formatReadable(availableDate);
         let dateContext = `${t("available_from") || "Available from"}: ${startStr}`;
+        if (expiryDate)
+          dateContext += `\n${t("closes_on") || "Closes on"}: ${formatReadable(expiryDate)}`;
 
-        if (expiryDate) {
-          const endStr = formatReadable(expiryDate);
-          dateContext += `\n${t("closes_on") || "Closes on"}: ${endStr}`;
-        }
-
-        // 3. SEND BROADCAST
-        await db.sendBroadcast(
+        // Send Broadcast
+        db.sendBroadcast(
           domain,
           user.user_id,
           "solution",
-          activeExercise.title, // Title of the notification
+          activeExercise.title,
           activeExercise.id,
-          dateContext, // Body/Extra details showing the date range
-        );
+          dateContext,
+          targetUserIds,
+          excludedUserIds,
+        ).catch(() => {});
 
         Alert.alert(
           t("success") || "Success",
@@ -440,7 +544,6 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
         handleManualRefresh();
       }
     } catch (e) {
-      console.error(e);
       Alert.alert(t("error"), "Failed to save solution");
     } finally {
       setIsUploading(false);
@@ -543,33 +646,24 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     setEditingCourseName(courseName || "");
     setNewCourseName(courseName || "");
 
+    // FIX: Always default global settings to OFF when opening the dialog.
+    // This prevents existing individual file dates from being overwritten accidentally.
+    setEnableExpiry(false);
+    setExpiryDate(new Date());
+    setEnableVisibility(false);
+    setVisibilityDate(new Date());
+
     if (courseName && courses[courseName]) {
       const existingFiles = courses[courseName];
-
-      // 1. Check if ANY file in this course has an expiration date
-      const fileWithExpiry = existingFiles.find((f) => f.expires_at);
-
-      if (fileWithExpiry) {
-        setEnableExpiry(true);
-        // Set the picker to that date so the user sees it
-        setExpiryDate(new Date(fileWithExpiry.expires_at));
-      } else {
-        setEnableExpiry(false);
-        setExpiryDate(new Date());
-      }
-
-      // 2. Map existing files to tempFiles, preserving the expiresAt property
       const existingMapped = existingFiles.map((f) => ({
         ...f,
         isExisting: true,
-        expiresAt: f.expires_at, // Map DB column to UI property
+        expiresAt: f.expires_at, // Map existing expiry
+        visibleFrom: f.visible_from, // Map existing visibility
       }));
       setTempFiles(existingMapped);
     } else {
-      // New Course
       setTempFiles([]);
-      setEnableExpiry(false);
-      setExpiryDate(new Date());
     }
     setDialogVisible(true);
   };
@@ -588,7 +682,6 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
           const mime = asset.mimeType?.toLowerCase() || "";
           const name = asset.name.toLowerCase();
 
-          // ROBUST TYPE CHECKING FOR WEB
           if (mime.includes("pdf") || name.endsWith(".pdf")) type = "pdf";
           else if (mime.includes("video") || name.endsWith(".mp4"))
             type = "video";
@@ -602,18 +695,18 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
 
           return {
             uri: asset.uri,
-            title: asset.name, // Web relies on this title for the filename
+            title: asset.name,
             name: asset.name,
-            type: type, // This MUST be "pdf" for the parser to trigger
+            type: type,
             isExisting: false,
-            mimeType: asset.mimeType, // Store mimeType to help the uploader
-            expiresAt: enableExpiry ? expiryDate : null,
+            mimeType: asset.mimeType,
+            expiresAt: enableExpiry ? expiryDate.toISOString() : null,
+            visibleFrom: enableVisibility ? visibilityDate.toISOString() : null, // NEW
           };
         });
         setTempFiles((prev) => [...prev, ...newFiles]);
       }
     } catch (err) {
-      //console.error("Pick files error:", err);
       Alert.alert(t("error"), t("file_selection_failed"));
     }
   };
@@ -643,8 +736,12 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
 
     try {
       const globalExpiryStr = enableExpiry ? expiryDate.toISOString() : null;
+      const globalVisibilityStr = enableVisibility
+        ? visibilityDate.toISOString()
+        : null;
 
       // --- STEP 1: Update Course Name (If Editing) ---
+      // This only updates the metadata string in the DB. Zero R2 files are moved!
       if (editingCourseName && editingCourseName !== finalName) {
         const nameUpdated = await db.updateCourseName(
           editingCourseName,
@@ -655,11 +752,15 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
         setSelectedCourse(finalName);
       }
 
-      // --- STEP 2: Update EXISTING Files' Expiry Dates ---
+      // --- STEP 2: Update EXISTING Files' Expiry & Visibility Dates ---
       const existingFiles = tempFiles.filter((f) => f.isExisting);
       for (const f of existingFiles) {
         const fileExpiry = enableExpiry ? globalExpiryStr : f.expiresAt;
-        await db.updateFileExpiry(f.id, fileExpiry);
+        const fileVisibility = enableVisibility
+          ? globalVisibilityStr
+          : f.visibleFrom;
+
+        await db.updateFileDates(f.id, fileExpiry, fileVisibility);
       }
 
       // --- STEP 3: Upload NEW Files ---
@@ -667,97 +768,113 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       const totalFiles = newFilesToUpload.length;
 
       let uploadedCount = 0;
-      let referenceId = ""; // To hold an ID for the deep link
+      let referenceId = "";
 
-      for (let i = 0; i < totalFiles; i++) {
-        const file = newFilesToUpload[i];
-        setUploadStatus(`Processing ${file.title} (${i + 1}/${totalFiles})...`);
+      if (totalFiles > 0) {
+        // GET OR CREATE THE MOTHER FOLDER ID
+        const targetCourseName = editingCourseName || finalName;
+        const folderId = await db.getOrCreateFolderId(domain, targetCourseName);
 
-        let publicUrl = null;
-
-        if (file.type === "youtube") {
-          publicUrl = file.uri;
-        } else {
-          publicUrl = await db.uploadCourseFile(
-            file.uri,
-            finalName,
-            domain,
-            file.title,
+        for (let i = 0; i < totalFiles; i++) {
+          const file = newFilesToUpload[i];
+          setUploadStatus(
+            `${t("processing_no_dots")} ${file.title} (${i + 1}/${totalFiles})...`,
           );
-        }
 
-        if (!publicUrl) continue;
+          let publicUrl = null;
 
-        let parsedData = null;
-        if (file.type === "pdf") {
-          setUploadStatus(t("processing_pdf"));
-          parsedData = await db.parsePdfOnServer(publicUrl);
-        }
+          if (file.type === "youtube") {
+            publicUrl = file.uri;
+          } else {
+            // UPLOAD TO THE FOLDER ID IN R2
+            publicUrl = await db.uploadCourseFile(
+              file.uri,
+              folderId, // <--- Passing the UUID instead of the display name
+              domain,
+              file.title,
+            );
+          }
 
-        const fileExpiration = enableExpiry ? globalExpiryStr : file.expiresAt;
+          if (!publicUrl) continue;
 
-        if (user) {
-          const newEntry = await db.addCourseEntry(
-            user.user_id,
-            finalName,
-            file.title,
-            file.type,
-            publicUrl,
-            domain,
-            parsedData,
-            fileExpiration,
-          );
-          if (newEntry) {
-            uploadedCount++;
-            if (!referenceId) referenceId = newEntry.course_id; // Grab the first uploaded ID for the link
+          let parsedData = null;
+          if (file.type === "pdf") {
+            setUploadStatus(t("processing_pdf"));
+            parsedData = await db.parsePdfOnServer(publicUrl);
+          }
+
+          const fileExpiration = enableExpiry
+            ? globalExpiryStr
+            : file.expiresAt;
+          const fileVisibility = enableVisibility
+            ? globalVisibilityStr
+            : file.visibleFrom;
+
+          if (user) {
+            // SAVE TO DB (Ensure addCourseEntry accepts the folder_id parameter!)
+            const newEntry = await db.addCourseEntry(
+              user.user_id,
+              finalName,
+              file.title,
+              file.type,
+              publicUrl,
+              domain,
+              parsedData,
+              fileExpiration,
+              fileVisibility,
+              folderId, // <--- Save Mother ID to the database row
+            );
+
+            if (newEntry) {
+              uploadedCount++;
+              if (!referenceId) referenceId = newEntry.course_id;
+            }
           }
         }
       }
 
-      // --- STEP 4: Finalize & SEND ONE BROADCAST ---
+      // --- STEP 4: Finalize & SEND BROADCAST ---
       setProgress(1.0);
       setUploadStatus("Done!");
 
       await fetchCourses();
 
-      // IF files were actually uploaded, send ONE broadcast
       if (uploadedCount > 0 && user) {
-        // 1. Helper to format dates cleanly (Added TS Types)
         const formatReadable = (dateStr: string | Date | null) => {
           if (!dateStr) return null;
           const d = new Date(dateStr);
           return (
             d.toLocaleDateString() +
             " " +
-            d.toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
-            })
+            d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
           );
         };
 
-        // 2. Determine Expiry Context for the notification
-        let expiryContext = "";
-
+        let dateContext = "";
         if (enableExpiry && expiryDate) {
-          expiryContext = `\n⏳ ${t("closes_on") || "Closes on"}: ${formatReadable(expiryDate)}`;
+          dateContext = `\n⏳ ${t("closes_on") || "Closes on"}: ${formatReadable(expiryDate)}`;
         } else {
-          // Extract valid individual expiries
           const validExpiries = newFilesToUpload
             .map((f) => f.expiresAt)
             .filter(Boolean);
-
-          const formattedExpiries = validExpiries.map(formatReadable);
-          const uniqueExpiries = [...new Set(formattedExpiries)];
-
-          if (uniqueExpiries.length === 1) {
-            expiryContext = `\n⏳ ${t("closes_on") || "Closes on"}: ${uniqueExpiries[0]}`;
-          } else if (uniqueExpiries.length > 1) {
-            expiryContext = `\n⏳ ${t("various_closing_dates") || "Multiple closing dates apply"}`;
-          }
+          const uniqueExpiries = [
+            ...new Set(validExpiries.map(formatReadable)),
+          ];
+          if (uniqueExpiries.length === 1)
+            dateContext = `\n⏳ ${t("closes_on") || "Closes on"}: ${uniqueExpiries[0]}`;
+          else if (uniqueExpiries.length > 1)
+            dateContext = `\n⏳ ${t("various_closing_dates") || "Multiple closing dates apply"}`;
         }
 
-        // 3. Generate Dynamic Icons (Added TS Types)
+        let visibilityContext = "";
+        if (
+          enableVisibility &&
+          visibilityDate &&
+          new Date(visibilityDate) > new Date()
+        ) {
+          visibilityContext = `\n👁️ ${t("visible_from") || "Visible from"}: ${formatReadable(visibilityDate)}`;
+        }
+
         const getIconForType = (type: string) => {
           if (type === "pdf") return "📄";
           if (type === "video") return "🎥";
@@ -767,24 +884,20 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
           return "📎";
         };
 
-        // Map types to icons and remove duplicates
         const uniqueIcons = [
           ...new Set(newFilesToUpload.map((f) => getIconForType(f.type))),
         ].join("");
 
-        // 4. Construct the rich notification body (Removed 'projects' error)
-        // This combines the Course Name + Icons + Item Count + Expiry Date
-        const richNotificationBody = `${finalName}\n${uniqueIcons} ${uploadedCount} ${t("new_items_added") || "new item(s) added"}${expiryContext}`;
+        const richNotificationBody = `${finalName}\n${uniqueIcons} ${uploadedCount} ${t("new_items_added") || "new item(s) added"}${visibilityContext}${dateContext}`;
 
-        // 5. Send the broadcast
-        await db.sendBroadcast(
+        db.sendBroadcast(
           domain,
           user.user_id,
           "course",
-          richNotificationBody, // 4th param: This becomes the actual Push Notification body on the phone
+          richNotificationBody,
           referenceId,
-          `${uploadedCount} new item(s) added.`, // 6th param: extra_details (kept for your DB records)
-        );
+          `${uploadedCount} ${t("new_items_added")}`,
+        ).catch(() => {});
       }
 
       setTimeout(() => {
@@ -793,7 +906,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
         Alert.alert(t("success"), t("course_saved"));
       }, 500);
     } catch (error) {
-      console.error("Save failed:", error);
+      //console.error("Save failed:", error);
       setIsUploading(false);
       Alert.alert(t("error"), t("error_try_again"));
     }
@@ -859,14 +972,14 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       if (newEx && user) {
         // --- SEND BROADCAST FOR NEW EXERCISE ---
         const deadlineStr = exDate.toLocaleDateString();
-        await db.sendBroadcast(
+        db.sendBroadcast(
           domain,
           user.user_id,
           "exercise",
           exTitle,
           newEx.id,
-          `Due on: ${deadlineStr} (Max Score: ${maxScoreNum})`, // Context!
-        );
+          `${t("due_on")} ${deadlineStr} ${t("max_score_")} ${maxScoreNum})`, // Context!
+        ).catch(() => {});
 
         Alert.alert(t("success"), t("exercise_posted"));
         if (selectedCourse) loadExercisesForCourse(selectedCourse);
@@ -923,14 +1036,14 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       if (success && user && activeExercise) {
         // --- SEND BROADCAST FOR GRADES ---
         // Note: As requested, this broadcasts that grades are out for this exercise.
-        await db.sendBroadcast(
+        db.sendBroadcast(
           domain,
           user.user_id,
           "grade",
           activeExercise.title,
           activeExercise.id,
           `${t("grade_feedback_available")}`, // Context
-        );
+        ).catch(() => {});
 
         setGradingDialog(false);
         const subs = await db.getSubmissions(activeExercise.id);
@@ -941,7 +1054,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
         Alert.alert(t("error"), t("save_failed"));
       }
     } catch (error) {
-      console.error("Grading error:", error);
+      //console.error("Grading error:", error);
       Alert.alert(t("error"), t("save_failed") || "An error occurred");
     }
   };
@@ -999,6 +1112,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
         selectedStudentForUpload.full_name,
         stagedFileForUpload.uri,
         type,
+        domain,
       );
 
       if (success) {
@@ -1019,7 +1133,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       }
     } catch (e) {
       setIsUploading(false);
-      Alert.alert(t("error"), "An unexpected error occurred");
+      Alert.alert(t("error"), t("unexpected_error"));
     }
   };
 
@@ -1053,7 +1167,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
           setSubmissionType("file");
         }
       } else {
-        Alert.alert(t("error"), "Failed to delete submission");
+        Alert.alert(t("error"), t("fail_delete_submission"));
       }
     } catch (e) {
       //console.error(e);
@@ -1140,7 +1254,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       }, 100);
     } catch (e) {
       setIsUploading(false);
-      Alert.alert(t("error"), "Failed to delete course");
+      Alert.alert(t("error"), t("fail_delete_course"));
     }
   };
 
@@ -1182,7 +1296,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     if (success) {
       await fetchCourses(); // Sync with actual DB state
     } else {
-      Alert.alert(t("error") || "Error", "Failed to reorder courses.");
+      Alert.alert(t("error") || "Error", t("fail_reoder"));
     }
     setIsUploading(false);
   };
@@ -1217,7 +1331,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     if (success && selectedCourse) {
       await loadExercisesForCourse(selectedCourse); // Refresh the list from the hook
     } else {
-      Alert.alert(t("error") || "Error", "Failed to reorder exercises.");
+      Alert.alert(t("error") || "Error", t("fail_reoder"));
     }
 
     setIsUploading(false);
@@ -1257,8 +1371,6 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
 
   // --- MANUAL REFRESH ---
   const handleManualRefresh = useCallback(async () => {
-    console.log("Refresh triggered!"); // You can add this to test in your console
-
     setIsRefreshing(true);
     try {
       // These functions are now guaranteed to be the latest versions from the hook
@@ -1280,10 +1392,10 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
         }
       }
     } catch (e) {
-      console.error("Manual refresh failed:", e);
+      //console.error("Manual refresh failed:", e);
       Alert.alert(t("error"), t("error_try_again"));
     } finally {
-      console.log("Refresh triggered!-----"); // You can add this to test in your console
+      //console.log("Refresh triggered!-----"); // You can add this to test in your console
       setTimeout(() => setIsRefreshing(false), 500);
     }
   }, [
@@ -1484,6 +1596,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
                 />
               )
             )}
+
             <Appbar.Content
               title={
                 activeResource?.title ||
@@ -1492,20 +1605,76 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
               titleStyle={{ fontSize: 18, fontWeight: "bold" }}
             />
 
-            <Tooltip title={t("refresh_page") || "Refresh Data"}>
-              <Appbar.Action icon="refresh" onPress={handleManualRefresh} />
-            </Tooltip>
-            <Tooltip title={t("index_schedule_meeting") || "Schedule Meeting"}>
-              <Appbar.Action
-                icon="calendar-clock"
-                onPress={() =>
+            {/* --- GROUPED TOOLS MENU --- */}
+            <Menu
+              // FIX 1: The key forces the Menu to be destroyed and rebuilt
+              // from scratch every time it closes. This prevents the "dead" button state.
+              key={headerMenuVisible ? "menu-open" : "menu-closed"}
+              visible={headerMenuVisible}
+              onDismiss={() => setHeaderMenuVisible(false)}
+              anchorPosition="bottom"
+              anchor={
+                <View collapsable={false}>
+                  <Appbar.Action
+                    icon="dots-vertical"
+                    onPress={() => {
+                      // FIX 2: Only trigger if it's currently false.
+                      // This prevents the double-triggering race condition on mobile.
+                      if (!headerMenuVisible) {
+                        setHeaderMenuVisible(true);
+                      }
+                    }}
+                  />
+                </View>
+              }
+            >
+              <Menu.Item
+                leadingIcon="chart-bar"
+                onPress={() => {
+                  setHeaderMenuVisible(false);
+                  setProgressDialogVisible(true);
+                }}
+                title={t("view_progress") || "View Progress"}
+              />
+
+              <Menu.Item
+                leadingIcon={
+                  user?.role === "admin"
+                    ? "certificate"
+                    : myCertificateUrl
+                      ? "certificate"
+                      : "certificate-outline"
+                }
+                onPress={() => {
+                  setHeaderMenuVisible(false);
+                  if (user?.role === "admin") setCertificateDialogVisible(true);
+                  else handleViewMyCertificate();
+                }}
+                title={
+                  user?.role === "admin"
+                    ? t("generate_certificate") || "Generate Certificate"
+                    : t("view_certificate") || "View Certificate"
+                }
+              />
+
+              <Menu.Item
+                leadingIcon="calendar-clock"
+                onPress={() => {
+                  setHeaderMenuVisible(false);
                   router.push({
                     pathname: "/screens/MeetingSchedulerScreen",
                     params: { domain: domain },
-                  })
-                }
+                  });
+                }}
+                title={t("index_schedule_meeting") || "Schedule Meeting"}
               />
+            </Menu>
+
+            {/* Keep these two visible as they are high-frequency actions */}
+            <Tooltip title={t("refresh_page") || "Refresh Data"}>
+              <Appbar.Action icon="refresh" onPress={handleManualRefresh} />
             </Tooltip>
+
             <Tooltip title={t("go_home") || "Go Home"}>
               <Appbar.Action
                 icon="home"
@@ -1532,6 +1701,10 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
         setEnableExpiry={setEnableExpiry}
         expiryDate={expiryDate}
         setExpiryDate={setExpiryDate}
+        enableVisibility={enableVisibility}
+        setEnableVisibility={setEnableVisibility}
+        visibilityDate={visibilityDate}
+        setVisibilityDate={setVisibilityDate}
         tempFiles={tempFiles}
         setTempFiles={setTempFiles}
         confirmRemoveFile={confirmRemoveFile}
@@ -1632,6 +1805,27 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
         uploadProgress={progress}
         t={t}
         theme={theme}
+        dialogStyle={dialogStyle}
+      />
+      <CertificateGeneratorDialog
+        visible={certificateDialogVisible}
+        onDismiss={() => setCertificateDialogVisible(false)}
+        domain={domain}
+        title={title}
+        theme={theme}
+        t={t}
+        dialogStyle={dialogStyle}
+        user={user}
+        setActiveResource={setActiveResource}
+        setPdfViewMode={setPdfViewMode}
+      />
+      <StudentProgressDashboard
+        visible={progressDialogVisible}
+        onDismiss={() => setProgressDialogVisible(false)}
+        domain={domain}
+        user={user}
+        theme={theme}
+        t={t}
         dialogStyle={dialogStyle}
       />
     </View>

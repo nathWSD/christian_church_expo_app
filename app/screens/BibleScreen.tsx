@@ -24,6 +24,7 @@ import {
 } from "react-native-paper";
 
 import { useSmartRouter } from "@/hooks/useSmartRouter";
+import { Platform } from "react-native";
 import { useAuth } from "../../src/context/AuthContext";
 import { db } from "../../src/data_base/supabaseClient";
 import { useTranslation } from "../../src/hooks/useTranslation";
@@ -418,7 +419,14 @@ export default function BibleScreen() {
               <Divider />
             </View>
           )}
-          <ScrollView showsVerticalScrollIndicator={false}>
+          <ScrollView
+            style={{ flex: 1 }} // Ensures it takes up remaining vertical space
+            contentContainerStyle={{ flexGrow: 1, paddingBottom: 20 }}
+            showsVerticalScrollIndicator={true} // Changed from false to true
+            persistentScrollbar={true} // Keeps the scrollbar visible on PC/Android
+            indicatorStyle="black" // Ensures high contrast for the bar
+            scrollEventThrottle={16}
+          >
             {renderSidebar()}
           </ScrollView>
         </Surface>
@@ -521,7 +529,17 @@ export default function BibleScreen() {
 }
 
 const styles = StyleSheet.create({
-  drawer: { borderRightWidth: 1, borderColor: "#eee", height: "100%" },
+  drawer: {
+    borderRightWidth: 1,
+    borderColor: "#eee",
+    height: "100%", // Standard React Native ignores these, but React Native Web uses them:
+    ...Platform.select({
+      web: {
+        scrollbarWidth: "auto", // For Firefox
+        scrollbarColor: "#888 #f1f1f1", // For Firefox
+      },
+    }),
+  },
   drawerHeader: {
     height: 56,
     backgroundColor: "#fff",
