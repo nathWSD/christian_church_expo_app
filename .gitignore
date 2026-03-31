@@ -6,3 +6,9 @@ android/
 ios/
 secrets.txt
 .env
+church-app-notifications-firebase-adminsdk-fbsvc-78ac16efb3.json
+google-services.json
+config.json
+*.pem
+*.key
+*.env
