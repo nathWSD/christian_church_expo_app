@@ -68,6 +68,14 @@ export default {
 
     plugins: [
       "expo-router",
+      [
+        "expo-notifications",
+        {
+          icon: "./assets/images/notification-icon.png",
+          color: "#FF4500",
+          sounds: ["./assets/sounds/notification.wav"],
+        },
+      ],
       ["expo-document-picker", { icloudContainerEnvironment: "Production" }],
       [
         "expo-image-picker",

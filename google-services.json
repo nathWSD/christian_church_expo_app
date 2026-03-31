@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "940236150190",
+    "project_id": "church-app-notifications",
+    "storage_bucket": "church-app-notifications.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:940236150190:android:417ecfee4ff84d8b3d243f",
+        "android_client_info": {
+          "package_name": "com.nath_wsd.christianchurch"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "940236150190-68iuvn2f2jtv3jdcv6cmsggbhfdl1c9u.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCzKCpMPOZIhU98zBcUHtpBEezuvnoR2UM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "940236150190-68iuvn2f2jtv3jdcv6cmsggbhfdl1c9u.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

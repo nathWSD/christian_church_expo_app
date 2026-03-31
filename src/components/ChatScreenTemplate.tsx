@@ -2,7 +2,7 @@ import { Audio } from "expo-av";
 import * as Clipboard from "expo-clipboard";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useNavigation, useRouter } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
 import {
   FlatList,
@@ -38,7 +38,6 @@ import FloatingMediaPlayer from "../../src/components/FloatingMediaPlayer";
 import ChatBubble from "./ChatBubble";
 
 // --- NEW MODULAR IMPORTS ---
-import { useNavigation } from "expo-router";
 import { CustomAlert as Alert } from "../../src/components/ui/CustomAlert";
 import ChatAttachmentSheet from "./ChatScreen/ChatAttachmentSheet";
 import ChatHeader from "./ChatScreen/ChatHeader";
@@ -62,6 +61,15 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
   const flatListRef = useRef<FlatList>(null);
   const insets = useSafeAreaInsets();
   const theme = useTheme();
+
+  useFocusEffect(
+    React.useCallback(() => {
+      if (user && domain) {
+        // Fire and forget: update the last seen timestamp in the database
+        db.markDomainAsRead(user.user_id, domain).catch(() => {});
+      }
+    }, [user, domain]),
+  );
 
   // --- DATA STATE ---
   const [messages, setMessages] = useState<any[]>([]);
@@ -117,7 +125,6 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
       Keyboard.dismiss();
     };
   }, []);
-
   // ==========================================
   // 1. REAL-TIME LOGIC (UPDATED FOR INVERTED LIST)
   // ==========================================

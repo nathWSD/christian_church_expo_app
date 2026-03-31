@@ -31,8 +31,7 @@ serve(async (req) => {
 
     const { data: users, error: userError } = await supabaseClient
       .from('profiles')
-      .select('user_id, email, push_token, full_name, role') // <-- Added user_id to selection
-      .contains('domains', [domain])
+      .select('user_id, email, push_token, full_name, role, domains') 
       .neq('user_id', sender_id);
 
     if (userError) return new Response(JSON.stringify({ error: "DB Error" }), { status: 500, headers: corsHeaders });
@@ -74,6 +73,15 @@ serve(async (req) => {
     const emailMessages = [];
 
     for (const user of users) {
+      const userDomains = user.domains || [];
+      const hasDomain = Array.isArray(userDomains) 
+        ? userDomains.includes(domain) 
+        : (typeof userDomains === 'string' && userDomains.includes(domain));
+        
+      // THE FIX: Block the notification ONLY IF they don't have the domain AND they are not an admin.
+      // This means Admins automatically bypass this check and receive everything.
+      if (!hasDomain && user.role !== 'admin') continue; 
+
       // --- NEW: Filter by Access Control ---
       if (type === 'chat' && !allowedRoles.includes(user.role)) continue;
       if (target_user_ids && target_user_ids.length > 0 && !target_user_ids.includes(user.user_id)) continue; // Must be in target list if provided

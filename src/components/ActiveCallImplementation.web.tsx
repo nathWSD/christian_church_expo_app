@@ -52,6 +52,23 @@ export default function ActiveCallImplementation() {
     { id: string; emoji: string; user: string }[]
   >([]);
   const [screenShareGrants, setScreenShareGrants] = useState<string[]>([]);
+  const [isRecording, setIsRecording] = useState(false);
+
+  const adminToggleParticipant = async (
+    targetUserId: string,
+    track: "audio" | "video",
+    mute: boolean,
+  ) => {
+    if (!call) return;
+    try {
+      await call.sendCustomEvent({
+        type: "force-toggle",
+        targetUserId,
+        track,
+        mute,
+      });
+    } catch (e) {}
+  };
 
   useEffect(() => {
     if (!document.getElementById("stream-rn-web-fix")) {
@@ -62,6 +79,59 @@ export default function ActiveCallImplementation() {
         .str-video, .str-video__theme { width: 100% !important; height: 100% !important; display: flex; flex: 1; flex-direction: column; }
         .str-video__participant-view { width: 100% !important; height: 100% !important; }
         .str-video__video { width: 100% !important; height: 100% !important; object-fit: contain !important; background: black !important; }
+        
+        /* 1. FIX PARTICIPANT NAMES (Forces text to be white with a strong shadow for readability) */
+        .str-video__participant-details *, 
+        .str-video__name {
+          color: #ffffff !important;
+          text-shadow: 0px 2px 4px rgba(0,0,0,0.9), 0px 0px 2px rgba(0,0,0,0.9) !important;
+          font-weight: 600 !important;
+          letter-spacing: 0.5px !important;
+        }
+
+        /* 2. FIX 3-DOTS & STATUS ICONS (Forces SVG icons to be white) */
+        .str-video__participant-view svg,
+        .str-video__icon svg {
+          fill: #ffffff !important;
+          color: #ffffff !important;
+          opacity: 1 !important;
+        }
+
+        /* 3. FIX MENU DROPDOWN BACKGROUND */
+        .str-video__menu, 
+        .str-video__dropdown, 
+        .str-video__dropdown-list, 
+        .str-video__popup {
+          background-color: #1e1e1e !important;
+          border: 1px solid #444 !important;
+          border-radius: 8px !important;
+          box-shadow: 0 8px 16px rgba(0,0,0,0.8) !important;
+        }
+
+        /* 4. FIX MENU TEXT & MENU ICONS INSIDE DROPDOWN */
+        .str-video__menu *, 
+        .str-video__dropdown *, 
+        .str-video__dropdown-list *, 
+        .str-video__popup * {
+          color: #ffffff !important;
+          background-color: transparent !important;
+          font-family: sans-serif !important;
+        }
+        .str-video__menu svg, 
+        .str-video__dropdown svg, 
+        .str-video__dropdown-list svg, 
+        .str-video__popup svg {
+          fill: #ffffff !important;
+          color: #ffffff !important;
+        }
+
+        /* 5. FIX MENU HOVER STATE (Slightly lighter gray on hover) */
+        .str-video__menu button:hover, 
+        .str-video__dropdown button:hover, 
+        .str-video__dropdown-list button:hover {
+          background-color: #333333 !important;
+          cursor: pointer !important;
+        }
       `;
       document.head.appendChild(style);
     }
@@ -246,20 +316,27 @@ export default function ActiveCallImplementation() {
 
       if (isMounted) {
         try {
+          // Enter with camera and audio closed by Default for all users
+          await myCall.camera.disable();
+          await myCall.microphone.disable();
           await myCall.join({ create: true });
 
           setClient(myClient);
           setCall(myCall);
 
           if (user.role === "admin") {
+            // Give Stream SDK enough time to sync the current active session state (4 seconds)
             setTimeout(async () => {
               try {
-                const state = await myCall?.get();
-                if (!state?.call?.recording) {
-                  await myCall?.startRecording();
+                // Check the live observable state.
+                // If it is already recording (e.g. admin rejoined an ongoing meeting), do nothing.
+                if (myCall && !myCall.state.recording) {
+                  await myCall.startRecording();
                 }
-              } catch (e) {}
-            }, 2000);
+              } catch (e) {
+                // ignore
+              }
+            }, 4000);
           }
         } catch (error: any) {
           if (error?.message?.includes("JoinBackstage")) {
@@ -281,7 +358,36 @@ export default function ActiveCallImplementation() {
 
   useEffect(() => {
     if (!call) return;
+    // Check recording status immediately
+    const checkRecording = async () => {
+      try {
+        const state = await call.get();
+        setIsRecording(state.call.recording);
+      } catch (e) {}
+    };
+    checkRecording();
+
+    // Listen for recording status changes
+    const unsubStart = call.on("call.recording_started", () =>
+      setIsRecording(true),
+    );
+    const unsubStop = call.on("call.recording_stopped", () =>
+      setIsRecording(false),
+    );
     const unsubscribeCustom = call.on("custom", (event: any) => {
+      if (
+        event.custom?.type === "force-toggle" &&
+        event.custom.targetUserId === user?.user_id
+      ) {
+        if (event.custom.mute) {
+          if (event.custom.track === "audio") call.microphone.disable();
+          if (event.custom.track === "video") call.camera.disable();
+        } else {
+          if (event.custom.track === "audio") call.microphone.enable();
+          if (event.custom.track === "video") call.camera.enable();
+        }
+      }
+
       if (event.custom?.type === "chat") {
         // Prevent processing our own chat event (avoids double messages & self-unread count)
         if (event.user?.id === user?.user_id) return;
@@ -350,6 +456,8 @@ export default function ActiveCallImplementation() {
     return () => {
       unsubscribeCustom();
       unsubscribeEnded();
+      unsubStart();
+      unsubStop();
     };
   }, [call]);
 
@@ -465,6 +573,8 @@ export default function ActiveCallImplementation() {
     sendEmoji,
     screenShareGrants,
     toggleScreenShareGrant,
+    isRecording,
+    adminToggleParticipant,
   };
 
   return (

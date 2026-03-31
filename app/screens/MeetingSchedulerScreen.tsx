@@ -1,5 +1,5 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import React, { useEffect, useState } from "react";
 import {
   FlatList,
@@ -42,6 +42,8 @@ const generateCallId = () => {
   return "call_" + Math.random().toString(36).substr(2, 9) + "_" + Date.now();
 };
 
+const consentedCalls = new Set<string>();
+
 // --- TYPES ---
 type MeetingStatus = "todo" | "in_progress" | "done";
 export type DbStatus = "scheduled" | "active" | "ended";
@@ -73,6 +75,15 @@ export default function MeetingSchedulerScreen() {
 
   // Time state
   const [now, setNow] = useState(new Date());
+
+  useFocusEffect(
+    React.useCallback(() => {
+      if (user && selectedDomain) {
+        // Fire and forget: update the last seen timestamp in the database
+        db.markDomainAsRead(user.user_id, selectedDomain).catch(() => {});
+      }
+    }, [user, selectedDomain]),
+  );
 
   // Detail & Form State
   const [detailMeeting, setDetailMeeting] = useState<any | null>(null);
@@ -433,7 +444,7 @@ export default function MeetingSchedulerScreen() {
           start_time: date.toISOString(),
           duration: durationInt,
         });
-
+        //TODO donot send broadcast to all only to those in that domain and same for chat panel
         db.sendBroadcast(
           domainToUse,
           user.user_id,
@@ -441,6 +452,8 @@ export default function MeetingSchedulerScreen() {
           `Update: ${notificationBody}`,
           editingId,
           "update",
+          [], // targetUserIds (Empty = All in domain)
+          [], // excludedUserIds (Add IDs here to silence specific people)
         ).catch(() => {});
       } else {
         await db.createMeeting(
@@ -460,6 +473,8 @@ export default function MeetingSchedulerScreen() {
           notificationBody,
           callId,
           "new",
+          [], // targetUserIds (Empty = Everyone in the domain)
+          [], // excludedUserIds
         ).catch(() => {});
       }
 
@@ -498,13 +513,29 @@ export default function MeetingSchedulerScreen() {
           "meeting",
           liveBody,
           id,
-          "active",
+          "active", // extraDetails
+          [], // targetUserIds (Pass a list of IDs to notify ONLY specific users)
+          [], // excludedUserIds
         ).catch(() => {});
 
         // --- FIX: Automatically route the Admin to the Call Room immediately ---
         const meetingToJoin =
           meetings.find((m) => m.id === id) || detailMeeting;
         if (meetingToJoin) {
+          if (consentedCalls.has(meetingToJoin.call_id)) {
+            // Already consented, go straight in
+            setDetailMeeting(null);
+            router.push({
+              pathname: "/screens/ActiveCallScreen",
+              params: {
+                callId: meetingToJoin.call_id,
+                callType: meetingToJoin.type,
+                domain: selectedDomain,
+              },
+            });
+            return;
+          }
+
           Alert.alert(
             t("recording_consent_title") || "Meeting Recording",
             t("recording_consent_body") ||
@@ -525,6 +556,7 @@ export default function MeetingSchedulerScreen() {
                   </Text>
                 ) as any,
                 onPress: () => {
+                  consentedCalls.add(meetingToJoin.call_id);
                   setDetailMeeting(null);
                   router.push({
                     pathname: "/screens/ActiveCallScreen",
@@ -841,6 +873,20 @@ export default function MeetingSchedulerScreen() {
             }
           }}
           onJoin={(meetingData) => {
+            if (consentedCalls.has(meetingData.call_id)) {
+              // Already consented, go straight in
+              setDetailMeeting(null);
+              router.push({
+                pathname: "/screens/ActiveCallScreen",
+                params: {
+                  callId: meetingData.call_id,
+                  callType: meetingData.type,
+                  domain: selectedDomain,
+                },
+              });
+              return;
+            }
+
             Alert.alert(
               t("recording_consent_title") || "Meeting Recording",
               t("recording_consent_body") ||
@@ -863,6 +909,7 @@ export default function MeetingSchedulerScreen() {
                     </Text>
                   ) as any,
                   onPress: () => {
+                    consentedCalls.add(meetingData.call_id);
                     setDetailMeeting(null);
                     router.push({
                       pathname: "/screens/ActiveCallScreen",

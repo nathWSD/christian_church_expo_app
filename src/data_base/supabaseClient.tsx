@@ -1408,18 +1408,18 @@ export const db = {
       // FIRE AND FORGET: Trigger the Edge function
       // It handles the long-running task on Supabase servers
       // NOTE: comment out for development
-      supabase.functions
-        .invoke("transfer-recording", {
-          body: {
-            meetingId: meeting.id,
-            domain: meeting.domain,
-            callId: meeting.call_id,
-            callType: meeting.type,
-            title: meeting.title,
-            userId: userId,
-          },
-        })
-        .catch();
+      //supabase.functions
+      //  .invoke("transfer-recording", {
+      //    body: {
+      //      meetingId: meeting.id,
+      //      domain: meeting.domain,
+      //      callId: meeting.call_id,
+      //      callType: meeting.type,
+      //      title: meeting.title,
+      //      userId: userId,
+      //    },
+      //  })
+      //  .catch();
       return true;
     } catch (e) {
       return false;
@@ -1515,6 +1515,49 @@ export const db = {
     } catch (e) {
       //console.error("Broadcast failed", e);
       return false;
+    }
+  },
+
+  //===========================
+  //  User last seen tracking
+  //===========================
+
+  // 1. Fetch all unread counts for the current user
+  getUnreadCounts: async (userId: string) => {
+    try {
+      const { data, error } = await supabase.rpc("get_unread_counts", {
+        p_user_id: userId,
+      });
+
+      if (error) throw error;
+
+      // Convert array to a dictionary: { "chat_domain": 4, "course_domain": 2 }
+      const counts: Record<string, number> = {};
+      data.forEach((item: { domain_slug: string; unread_count: number }) => {
+        counts[item.domain_slug] = item.unread_count;
+      });
+      return counts;
+    } catch (error) {
+      //console.error("Error fetching unread counts:", error);
+      return {};
+    }
+  },
+
+  // 2. Mark a domain as read (sets timestamp to NOW)
+  markDomainAsRead: async (userId: string, domainSlug: string) => {
+    try {
+      const { error } = await supabase.from("user_last_seen").upsert(
+        {
+          user_id: userId,
+          domain_slug: domainSlug,
+          last_seen_at: new Date().toISOString(),
+        },
+        { onConflict: "user_id, domain_slug" },
+      );
+
+      if (error) throw error;
+    } catch (error) {
+      //console.error("Error marking domain as read:", error);
     }
   },
 

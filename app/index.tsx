@@ -1,6 +1,7 @@
 import SecureImage from "@/src/components/SecureImage";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
+import * as Notifications from "expo-notifications";
 import { useRouter } from "expo-router";
 import React, { useCallback, useEffect, useState } from "react";
 import {
@@ -17,6 +18,7 @@ import {
 import {
   ActivityIndicator,
   Avatar,
+  Badge,
   Button,
   Dialog,
   IconButton,
@@ -31,10 +33,10 @@ import {
 } from "react-native-paper";
 
 import { SafeAreaView } from "react-native-safe-area-context";
+import { CustomAlert as Alert } from "../src/components/ui/CustomAlert";
 import { useAuth } from "../src/context/AuthContext";
 import { db, supabase } from "../src/data_base/supabaseClient";
 import { useTranslation } from "../src/hooks/useTranslation";
-import { CustomAlert as Alert } from "../src/components/ui/CustomAlert";
 
 type IconName = keyof typeof MaterialCommunityIcons.glyphMap;
 
@@ -88,18 +90,7 @@ export default function HomeScreen() {
   // --- QUICK ACTIONS STATE ---
   const [meetingSelectorVisible, setMeetingSelectorVisible] = useState(false);
   const [uploadSelectorVisible, setUploadSelectorVisible] = useState(false);
-
-  const NavButton = ({ icon, label, onPress, color }: any) => (
-    <TouchableOpacity onPress={onPress} style={styles.navBtn}>
-      <MaterialCommunityIcons name={icon} size={22} color={color || "#666"} />
-      <Text
-        variant="labelSmall"
-        style={{ color: color || "#666", marginTop: 2 }}
-      >
-        {label}
-      </Text>
-    </TouchableOpacity>
-  );
+  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
 
   // --- LOAD DATA ---
   const loadProjects = async () => {
@@ -111,6 +102,90 @@ export default function HomeScreen() {
     setProjects(formatted);
     setLoading(false);
   };
+
+  // Call this once in a useEffect or a button to test
+  // --- NEW: FETCH UNREAD COUNTS ---
+  const loadUnreadCounts = async () => {
+    if (!user) return;
+
+    const counts = await db.getUnreadCounts(user.user_id);
+    setUnreadCounts(counts);
+
+    if (Platform.OS !== "web") {
+      const totalUnread = Object.values(counts).reduce(
+        (a, b) => (a as number) + (b as number),
+        0,
+      );
+
+      console.log("Calculated Total Unread for Badge:", totalUnread); // Check your terminal!
+
+      // Ensure the number is at least 0
+      const finalBadgeCount = Math.max(0, totalUnread);
+
+      // This sends the number to the phone OS
+      await Notifications.setBadgeCountAsync(finalBadgeCount);
+
+      // Verify if the OS accepted it
+      const check = await Notifications.getBadgeCountAsync();
+      console.log("Confirmed Badge Count on OS:", check);
+    }
+  };
+
+  useEffect(() => {
+    loadProjects();
+    if (user) loadUnreadCounts(); // Initial load of counts
+
+    // Realtime listeners for projects
+    const subProjects = supabase
+      .channel("projects_list")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "projects" },
+        () => loadProjects(),
+      )
+      .subscribe();
+
+    // NEW: Realtime listeners to trigger unread count recalculation
+    // Listens to any new inserts in messages, courses, or meetings
+    const subActivity = supabase
+      .channel("activity_monitor")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "messages" },
+        () => loadUnreadCounts(),
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "meetings" },
+        () => loadUnreadCounts(),
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "courses" },
+        () => loadUnreadCounts(),
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "certificates" },
+        () => loadUnreadCounts(),
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "submissions" },
+        () => loadUnreadCounts(),
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "exercises" },
+        () => loadUnreadCounts(),
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(subProjects);
+      supabase.removeChannel(subActivity);
+    };
+  }, [user]); // Re-run if user changes
 
   useEffect(() => {
     loadProjects();
@@ -137,6 +212,7 @@ export default function HomeScreen() {
     setRefreshing(true);
     await refreshUserProfile(); // Check for profile updates
     await loadProjects(); // Check for project updates
+    await loadUnreadCounts(); // Refresh counts on pull
     setRefreshing(false);
   }, []);
 
@@ -247,8 +323,24 @@ export default function HomeScreen() {
     }
   };
 
-  // 3. NAVIGATION
-  const handleCardPress = (project: Project) => {
+  // 3. NAVIGATION & MARK AS READ
+  const handleCardPress = async (project: Project) => {
+    if (!user) return;
+
+    // --- NEW: Mark as read immediately when clicking ---
+    await db.markDomainAsRead(user.user_id, project.domain_slug);
+
+    // Optimistically clear the badge from UI & Recalculate App Icon
+    setUnreadCounts((prev) => {
+      const updated = { ...prev, [project.domain_slug]: 0 };
+      if (Platform.OS !== "web") {
+        const newTotal = Object.values(updated).reduce((a, b) => a + b, 0);
+        Notifications.setBadgeCountAsync(newTotal);
+      }
+      return updated;
+    });
+
+    // Handle routing as normal
     if (project.type === "static") {
       const staticRoutes: Record<string, string> = {
         bible: "/screens/BibleScreen",
@@ -296,6 +388,8 @@ export default function HomeScreen() {
     if (project.domain_slug === "account" && user?.avatar_url) {
       imagePath = user.avatar_url;
     }
+    // --- NEW: Get unread count for this specific card ---
+    const unreadCount = unreadCounts[project.domain_slug] || 0;
 
     return (
       <TouchableOpacity
@@ -321,6 +415,17 @@ export default function HomeScreen() {
           : {})}
       >
         <View style={styles.cardContent}>
+          {/* --- NEW: Badge Rendering --- */}
+          {unreadCount > 0 && (
+            <Badge
+              visible={unreadCount > 0}
+              size={24}
+              style={{ position: "absolute", top: 5, right: 5, zIndex: 10 }}
+            >
+              {unreadCount > 99 ? "99+" : unreadCount}
+            </Badge>
+          )}
+
           {imagePath ? (
             <SecureImage path={imagePath} style={styles.cardLogo} />
           ) : (

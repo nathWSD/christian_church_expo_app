@@ -1,51 +1,8 @@
+node_modules/
 .expo/
 dist/
 web-build/
-expo-env.d.ts#
-# 
-.kotlin/
-*.orig.*
-*.jks
-*.p8
-*.p12
-*.key
-*.mobileprovision#
-.metro-health-check*#
-# debug
-npm-debug.*
-yarn-debug.*
-yarn-error.*#
-.DS_Store
-*.pem#
-.env*.local#
-# typescript
-*.tsbuildinfo#
-#app-example#
-# generated native folders
-/ios
-/android#
-church-app-notifications-firebase-adminsdk-fbsvc-78ac16efb3.json
-TODOs.txt
-tsconfig.json
-#README.md
-package-lock.json
-google-services.json
-#!google-services.json
-
-config.json
-eas.json
-#env.d.ts
-eslint.config.js
-app.config.js#
-.vscode/
 android/
-assets/
-constants/
-.env#
-.env
-# @generated expo-cli sync-2b81b286409207a5da26e14c78851eb30d8ccbdb
-expo-env.d.ts
-# @end expo-cli
-node_modules#
+ios/
 secrets.txt
-node_modules
+.env

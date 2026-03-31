@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Dimensions, Platform, StyleSheet, View } from "react-native";
 import {
@@ -11,7 +11,6 @@ import {
   Tooltip,
   useTheme,
 } from "react-native-paper";
-
 // Context & DB
 import { useAuth } from "../context/AuthContext";
 import { db } from "../data_base/supabaseClient";
@@ -61,6 +60,17 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
   const { user } = useAuth();
   const params = useLocalSearchParams();
   const { t } = useTranslation();
+
+  useFocusEffect(
+    React.useCallback(() => {
+      if (user && domain) {
+        // Mark this course domain as "seen" to clear the notification badge
+        db.markDomainAsRead(user.user_id, domain).catch((err) => {
+          console.error("Failed to mark course as read:", err);
+        });
+      }
+    }, [user, domain]),
+  );
 
   // ==========================================
   // 1. STATE MANAGEMENT (Stays in Main File)
@@ -1011,6 +1021,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       }
 
       let success = false;
+      let recipientId: string | null = null; // Track who should get the notification
 
       // A. BULK GRADING (General Grade)
       if (gradingMode === "bulk" && bulkStudentId && activeExercise) {
@@ -1021,6 +1032,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
             gradeNum,
             feedback,
           );
+          recipientId = bulkStudentId; // Set recipient
         }
       }
       // B. SINGLE FILE GRADING
@@ -1031,18 +1043,19 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
           feedback,
         );
         success = result && result.success !== false;
+        recipientId = selectedSubmission.user_id; // Set recipient from submission data
       }
 
-      if (success && user && activeExercise) {
-        // --- SEND BROADCAST FOR GRADES ---
-        // Note: As requested, this broadcasts that grades are out for this exercise.
+      if (success && user && activeExercise && recipientId) {
+        // --- FIXED: ONLY SEND TO THE SPECIFIC STUDENT ---
         db.sendBroadcast(
           domain,
           user.user_id,
           "grade",
           activeExercise.title,
           activeExercise.id,
-          `${t("grade_feedback_available")}`, // Context
+          `${t("grade_feedback_available")}`,
+          [recipientId], // <--- Pass the ID in the targetUserIds array
         ).catch(() => {});
 
         setGradingDialog(false);
@@ -1050,11 +1063,14 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
         setSubmissions(subs);
 
         Alert.alert(t("success"), t("grading_saved"));
+      } else if (success) {
+        // Fallback if success but no recipient found (shouldn't happen)
+        setGradingDialog(false);
+        Alert.alert(t("success"), t("grading_saved"));
       } else {
         Alert.alert(t("error"), t("save_failed"));
       }
     } catch (error) {
-      //console.error("Grading error:", error);
       Alert.alert(t("error"), t("save_failed") || "An error occurred");
     }
   };

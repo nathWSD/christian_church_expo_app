@@ -56,6 +56,24 @@ export default function ActiveCallImplementation() {
   >([]);
   const [screenShareGrants, setScreenShareGrants] = useState<string[]>([]);
 
+  const [isRecording, setIsRecording] = useState(false);
+
+  const adminToggleParticipant = async (
+    targetUserId: string,
+    track: "audio" | "video",
+    mute: boolean,
+  ) => {
+    if (!call) return;
+    try {
+      await call.sendCustomEvent({
+        type: "force-toggle",
+        targetUserId,
+        track,
+        mute,
+      });
+    } catch (e) {}
+  };
+
   const cleanupCall = async (
     currentCall: Call | null,
     currentClient: StreamVideoClient | null,
@@ -197,20 +215,27 @@ export default function ActiveCallImplementation() {
       );
       if (isMounted) {
         try {
+          // Enter with camera and audio closed by Default for all users
+          await myCall.camera.disable();
+          await myCall.microphone.disable();
           await myCall.join({ create: true });
 
           setClient(myClient);
           setCall(myCall);
 
           if (user.role === "admin") {
+            // Give Stream SDK enough time to sync the current active session state (4 seconds)
             setTimeout(async () => {
               try {
-                const state = await myCall?.get();
-                if (!state?.call?.recording) {
-                  await myCall?.startRecording();
+                // Check the live observable state.
+                // If it is already recording (e.g. admin rejoined an ongoing meeting), do nothing.
+                if (myCall && !myCall.state.recording) {
+                  await myCall.startRecording();
                 }
-              } catch (e) {}
-            }, 2000);
+              } catch (e) {
+                // ignore
+              }
+            }, 4000);
           }
         } catch (error: any) {
           if (error?.message?.includes("JoinBackstage")) {
@@ -232,7 +257,37 @@ export default function ActiveCallImplementation() {
 
   useEffect(() => {
     if (!call) return;
+    // Check recording status immediately
+    const checkRecording = async () => {
+      try {
+        const state = await call.get();
+        setIsRecording(state.call.recording);
+      } catch (e) {}
+    };
+    checkRecording();
+
+    // Listen for recording status changes
+    const unsubStart = call.on("call.recording_started", () =>
+      setIsRecording(true),
+    );
+    const unsubStop = call.on("call.recording_stopped", () =>
+      setIsRecording(false),
+    );
+
     const unsubscribeCustom = call.on("custom", (event: any) => {
+      // Force toggle hardware triggered by Admin
+      if (
+        event.custom?.type === "force-toggle" &&
+        event.custom.targetUserId === user?.user_id
+      ) {
+        if (event.custom.mute) {
+          if (event.custom.track === "audio") call.microphone.disable();
+          if (event.custom.track === "video") call.camera.disable();
+        } else {
+          if (event.custom.track === "audio") call.microphone.enable();
+          if (event.custom.track === "video") call.camera.enable();
+        }
+      }
       if (event.custom?.type === "chat") {
         // Prevent processing our own chat event (avoids double messages & self-unread count)
         if (event.user?.id === user?.user_id) return;
@@ -302,6 +357,8 @@ export default function ActiveCallImplementation() {
     return () => {
       unsubscribeCustom();
       unsubscribeEnded();
+      unsubStart();
+      unsubStop();
     };
   }, [call]);
 
@@ -405,6 +462,8 @@ export default function ActiveCallImplementation() {
     sendEmoji,
     screenShareGrants,
     toggleScreenShareGrant,
+    isRecording,
+    adminToggleParticipant,
   };
 
   return (

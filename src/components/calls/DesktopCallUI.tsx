@@ -29,6 +29,60 @@ import { useTranslation } from "../../hooks/useTranslation";
 
 const { height } = Dimensions.get("window");
 
+const TopIndicators = ({ isRecording }: { isRecording: boolean }) => {
+  const anim = useRef(new Animated.Value(1)).current;
+  const [seconds, setSeconds] = useState(0);
+
+  // Meeting Timer Logic
+  useEffect(() => {
+    const interval = setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Blinking REC Logic
+  useEffect(() => {
+    if (isRecording) {
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(anim, {
+            toValue: 0,
+            duration: 800,
+            useNativeDriver: false,
+          }),
+          Animated.timing(anim, {
+            toValue: 1,
+            duration: 800,
+            useNativeDriver: false,
+          }),
+        ]),
+      ).start();
+    } else {
+      anim.setValue(1);
+    }
+  }, [isRecording]);
+
+  const formatTime = (secs: number) => {
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = secs % 60;
+    if (h > 0)
+      return `${h}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+    return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+  };
+
+  return (
+    <View style={styles.topIndicatorsContainer}>
+      {isRecording && (
+        <View style={styles.recWrapper}>
+          <Animated.View style={[styles.recDot, { opacity: anim }]} />
+          <Text style={styles.recText}>REC</Text>
+        </View>
+      )}
+      <Text style={styles.timerText}>{formatTime(seconds)}</Text>
+    </View>
+  );
+};
+
 const FloatingEmoji = ({ emoji, user }: { emoji: string; user: string }) => {
   const animatedValue = useRef(new Animated.Value(0)).current;
 
@@ -75,8 +129,14 @@ interface CallUIProps {
   toggleHand: () => void;
   emojis: { id: string; emoji: string; user: string }[];
   sendEmoji: (emoji: string) => void;
-  screenShareGrants: string[]; // <-- New
-  toggleScreenShareGrant: (userId: string) => void; // <-- New
+  screenShareGrants: string[];
+  toggleScreenShareGrant: (userId: string) => void;
+  isRecording: boolean;
+  adminToggleParticipant: (
+    userId: string,
+    track: "audio" | "video",
+    mute: boolean,
+  ) => void;
 }
 
 export default function DesktopCallUI({
@@ -94,6 +154,8 @@ export default function DesktopCallUI({
   sendEmoji,
   screenShareGrants,
   toggleScreenShareGrant,
+  isRecording,
+  adminToggleParticipant,
 }: CallUIProps) {
   const { t } = useTranslation();
   const { user } = useAuth();
@@ -287,7 +349,10 @@ export default function DesktopCallUI({
 
   return (
     <View style={styles.container}>
-      <View style={styles.mainVideoArea}>{renderVideoGrid()}</View>
+      <View style={styles.mainVideoArea}>
+        <TopIndicators isRecording={isRecording} />
+        {renderVideoGrid()}
+      </View>
 
       <View style={styles.floatingEmojisContainer} pointerEvents="none">
         {emojis.map((e) => (
@@ -511,6 +576,75 @@ export default function DesktopCallUI({
                             style={{ marginRight: 10 }}
                           />
                         )}
+                        {/* Admin Mute/Unmute Controls */}
+                        {amIAdmin && !isMe && (
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              gap: 10,
+                              marginRight: 10,
+                            }}
+                          >
+                            <TouchableOpacity
+                              onPress={() =>
+                                adminToggleParticipant(
+                                  item.userId,
+                                  "audio",
+                                  item.publishedTracks?.includes(
+                                    "audio" as any,
+                                  ) || item.publishedTracks?.includes(1 as any),
+                                )
+                              }
+                            >
+                              <MaterialCommunityIcons
+                                name={
+                                  item.publishedTracks?.includes(
+                                    "audio" as any,
+                                  ) || item.publishedTracks?.includes(1 as any)
+                                    ? "microphone"
+                                    : "microphone-off"
+                                }
+                                size={20}
+                                color={
+                                  item.publishedTracks?.includes(
+                                    "audio" as any,
+                                  ) || item.publishedTracks?.includes(1 as any)
+                                    ? "#333"
+                                    : "red"
+                                }
+                              />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() =>
+                                adminToggleParticipant(
+                                  item.userId,
+                                  "video",
+                                  item.publishedTracks?.includes(
+                                    "video" as any,
+                                  ) || item.publishedTracks?.includes(2 as any),
+                                )
+                              }
+                            >
+                              <MaterialCommunityIcons
+                                name={
+                                  item.publishedTracks?.includes(
+                                    "video" as any,
+                                  ) || item.publishedTracks?.includes(2 as any)
+                                    ? "video"
+                                    : "video-off"
+                                }
+                                size={20}
+                                color={
+                                  item.publishedTracks?.includes(
+                                    "video" as any,
+                                  ) || item.publishedTracks?.includes(2 as any)
+                                    ? "#333"
+                                    : "red"
+                                }
+                              />
+                            </TouchableOpacity>
+                          </View>
+                        )}
                         {/* Hide button if target is an Admin OR target is Me */}
                         {amIAdmin && !isAdmin && !isMe && (
                           <TouchableOpacity
@@ -625,6 +759,46 @@ export default function DesktopCallUI({
 }
 
 const styles = StyleSheet.create({
+  topIndicatorsContainer: {
+    position: "absolute",
+    top: 20,
+    left: 20,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(0,0,0,0.6)",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    zIndex: 999,
+    gap: 12,
+  },
+  recWrapper: { flexDirection: "row", alignItems: "center" },
+  recDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "red",
+    marginRight: 6,
+  },
+  recText: { color: "white", fontWeight: "bold", fontSize: 12 },
+  timerText: {
+    color: "white",
+    fontWeight: "bold",
+    fontSize: 14,
+    fontVariant: ["tabular-nums"],
+  },
+  recContainer: {
+    position: "absolute",
+    top: 20,
+    left: 20,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(0,0,0,0.6)",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    zIndex: 999,
+  },
   container: { flex: 1, backgroundColor: "black" },
   mainVideoArea: { ...StyleSheet.absoluteFillObject, zIndex: 1 },
   gridContainer: {

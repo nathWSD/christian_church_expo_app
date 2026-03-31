@@ -23,6 +23,58 @@ import { useTranslation } from "../../hooks/useTranslation";
 
 const { height } = Dimensions.get("window");
 
+const TopIndicators = ({ isRecording }: { isRecording: boolean }) => {
+  const anim = useRef(new Animated.Value(1)).current;
+  const [seconds, setSeconds] = useState(0);
+
+  useEffect(() => {
+    const interval = setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    if (isRecording) {
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(anim, {
+            toValue: 0,
+            duration: 800,
+            useNativeDriver: false,
+          }),
+          Animated.timing(anim, {
+            toValue: 1,
+            duration: 800,
+            useNativeDriver: false,
+          }),
+        ]),
+      ).start();
+    } else {
+      anim.setValue(1);
+    }
+  }, [isRecording]);
+
+  const formatTime = (secs: number) => {
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = secs % 60;
+    if (h > 0)
+      return `${h}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+    return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+  };
+
+  return (
+    <View style={styles.topIndicatorsContainer}>
+      {isRecording && (
+        <View style={styles.recWrapper}>
+          <Animated.View style={[styles.recDot, { opacity: anim }]} />
+          <Text style={styles.recText}>REC</Text>
+        </View>
+      )}
+      <Text style={styles.timerText}>{formatTime(seconds)}</Text>
+    </View>
+  );
+};
+
 const FloatingEmoji = ({ emoji, user }: { emoji: string; user: string }) => {
   const animatedValue = useRef(new Animated.Value(0)).current;
 
@@ -70,6 +122,12 @@ interface MobileCallUIProps {
   sendEmoji: (emoji: string) => void;
   screenShareGrants: string[];
   toggleScreenShareGrant: (userId: string) => void;
+  isRecording: boolean;
+  adminToggleParticipant: (
+    userId: string,
+    track: "audio" | "video",
+    mute: boolean,
+  ) => void;
 }
 
 export default function MobileCallUI({
@@ -86,6 +144,8 @@ export default function MobileCallUI({
   sendEmoji,
   screenShareGrants,
   toggleScreenShareGrant,
+  isRecording,
+  adminToggleParticipant,
 }: MobileCallUIProps) {
   const { t } = useTranslation();
   const { user } = useAuth();
@@ -245,6 +305,64 @@ export default function MobileCallUI({
               <View style={{ flex: 1 }}>
                 <ParticipantView participant={p} />
               </View>
+              {user?.role === "admin" && p.userId !== user?.user_id && (
+                <View style={styles.adminMobileControlsOverlay}>
+                  <TouchableOpacity
+                    style={styles.adminOverlayBtn}
+                    onPress={() =>
+                      adminToggleParticipant(
+                        p.userId,
+                        "audio",
+                        p.publishedTracks?.includes("audio" as any) ||
+                          p.publishedTracks?.includes(1 as any),
+                      )
+                    }
+                  >
+                    <MaterialCommunityIcons
+                      name={
+                        p.publishedTracks?.includes("audio" as any) ||
+                        p.publishedTracks?.includes(1 as any)
+                          ? "microphone"
+                          : "microphone-off"
+                      }
+                      size={18}
+                      color={
+                        p.publishedTracks?.includes("audio" as any) ||
+                        p.publishedTracks?.includes(1 as any)
+                          ? "white"
+                          : "red"
+                      }
+                    />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.adminOverlayBtn}
+                    onPress={() =>
+                      adminToggleParticipant(
+                        p.userId,
+                        "video",
+                        p.publishedTracks?.includes("video" as any) ||
+                          p.publishedTracks?.includes(2 as any),
+                      )
+                    }
+                  >
+                    <MaterialCommunityIcons
+                      name={
+                        p.publishedTracks?.includes("video" as any) ||
+                        p.publishedTracks?.includes(2 as any)
+                          ? "video"
+                          : "video-off"
+                      }
+                      size={18}
+                      color={
+                        p.publishedTracks?.includes("video" as any) ||
+                        p.publishedTracks?.includes(2 as any)
+                          ? "white"
+                          : "red"
+                      }
+                    />
+                  </TouchableOpacity>
+                </View>
+              )}
 
               {hasHandRaised && (
                 <View style={styles.raisedHandIndicatorOverlay}>
@@ -268,21 +386,20 @@ export default function MobileCallUI({
 
   return (
     <View style={styles.container}>
+      {" "}
+      <TopIndicators isRecording={isRecording} />
       <View style={styles.videoGridFill}>{renderVideoGrid()}</View>
-
       <View style={styles.floatingEmojisContainer} pointerEvents="none">
         {emojis.map((e) => (
           <FloatingEmoji key={e.id} emoji={e.emoji} user={e.user} />
         ))}
       </View>
-
       <View style={[styles.topOverlay, { top: 20 }]}>
         <TouchableOpacity style={styles.topBtn} onPress={handleHangup}>
           <MaterialCommunityIcons name="chevron-left" size={28} color="white" />
           <Text style={styles.topBtnText}>{t("back") || "Back"}</Text>
         </TouchableOpacity>
       </View>
-
       <View style={styles.bottomOverlay}>
         {emojiPickerOpen && (
           <View style={styles.emojiPicker}>
@@ -386,7 +503,6 @@ export default function MobileCallUI({
           </TouchableOpacity>
         </ScrollView>
       </View>
-
       {/* FINAL RESPONSIVE CHAT UI */}
       {chatOpen && (
         <View style={styles.chatOverlayWrapper}>
@@ -455,6 +571,61 @@ export default function MobileCallUI({
 }
 
 const styles = StyleSheet.create({
+  topIndicatorsContainer: {
+    position: "absolute",
+    top: 25,
+    right: 20,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(0,0,0,0.6)",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    zIndex: 999,
+    gap: 12,
+  },
+  recWrapper: { flexDirection: "row", alignItems: "center" },
+  recDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "red",
+    marginRight: 6,
+  },
+  recText: { color: "white", fontWeight: "bold", fontSize: 12 },
+  timerText: {
+    color: "white",
+    fontWeight: "bold",
+    fontSize: 14,
+    fontVariant: ["tabular-nums"],
+  },
+  recContainer: {
+    position: "absolute",
+    top: 25,
+    right: 25,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(0,0,0,0.6)",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    zIndex: 999,
+  },
+  adminMobileControlsOverlay: {
+    position: "absolute",
+    bottom: 10,
+    left: 10,
+    flexDirection: "row",
+    gap: 8,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    padding: 6,
+    borderRadius: 8,
+  },
+  adminOverlayBtn: {
+    backgroundColor: "rgba(255,255,255,0.2)",
+    padding: 4,
+    borderRadius: 20,
+  },
   container: { flex: 1, backgroundColor: "black" },
   videoGridFill: {
     position: "absolute",
