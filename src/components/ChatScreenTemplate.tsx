@@ -119,7 +119,7 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
 
   const [deleteConfirmVisible, setDeleteConfirmVisible] = useState(false);
   const navigation = useNavigation();
-
+  const isPrivateChat = domain?.startsWith("dm_");
   useEffect(() => {
     return () => {
       Keyboard.dismiss();
@@ -144,6 +144,10 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
         (payload) => {
           if (payload.eventType === "INSERT") {
             const newMsg = payload.new;
+            // --- NEW: If I am currently in this chat, mark it as read immediately ---
+            if (user?.user_id && domain) {
+              db.markDomainAsRead(user.user_id, domain).catch(() => {});
+            }
             setMessages((prev) => {
               if (prev.some((m) => m.message_id === newMsg.message_id))
                 return prev;
@@ -207,8 +211,21 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
   const handleOpenParticipants = async () => {
     setParticipantsVisible(true);
     setLoadingParticipants(true);
-    const users = await db.getUsersByDomain(domain);
-    setParticipants(users);
+
+    if (isPrivateChat) {
+      // For private messages, extract the two User IDs from the domain string
+      const ids = domain.replace("dm_", "").split("_");
+      const { data } = await supabase
+        .from("profiles")
+        .select("*")
+        .in("user_id", ids);
+      setParticipants(data || []);
+    } else {
+      // For standard group chats
+      const users = await db.getUsersByDomain(domain);
+      setParticipants(users);
+    }
+
     setLoadingParticipants(false);
   };
 
@@ -682,9 +699,17 @@ export default function ChatScreenTemplate({ domain, title }: Props) {
           })
         }
         onAudience={() => setIsAudienceDialogVisible(true)}
+        isPrivateChat={isPrivateChat}
       />
 
-      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+      {/*<KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>*/}
+      <KeyboardAvoidingView
+        behavior="padding" //{Platform.OS === "ios" ? "padding" : undefined} // ❌ Change this
+        //behavior={Platform.OS === "ios" ? "padding" : "height"} // ✅ Try "height" or undefined
+        style={{ flex: 1 }}
+        // On Android, set this to 0 if the system is already resizing the window
+        //keyboardVerticalOffset={Platform.OS === "ios" ? 90 : 0}
+      >
         <View style={{ flex: 1 }}>
           {attachmentMenuVisible && (
             <Pressable

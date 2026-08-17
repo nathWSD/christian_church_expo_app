@@ -1,15 +1,16 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import React from "react";
 import { TouchableOpacity, View } from "react-native";
-import { Surface, Text, useTheme } from "react-native-paper";
+import { Badge, Surface, Text, useTheme } from "react-native-paper"; // Added Badge
 
 interface MeetingCardProps {
   item: any;
   onPress: (item: any) => void;
   t: (key: string) => string;
+  isNew?: boolean; // Add this
 }
 
-export const MeetingCard = ({ item, onPress, t }: MeetingCardProps) => {
+export const MeetingCard = ({ item, onPress, t, isNew }: MeetingCardProps) => {
   const theme = useTheme();
   const start = new Date(item.start_time);
   const dateStr = start.toLocaleDateString();
@@ -19,7 +20,6 @@ export const MeetingCard = ({ item, onPress, t }: MeetingCardProps) => {
   });
   const status = item.status || "scheduled";
 
-  // Check Expiry for ended meetings
   const isExpired = item.valid_until
     ? new Date(item.valid_until) < new Date()
     : false;
@@ -56,16 +56,33 @@ export const MeetingCard = ({ item, onPress, t }: MeetingCardProps) => {
             </Text>
           </View>
           <View style={{ flex: 1 }}>
-            <Text
-              variant="titleMedium"
-              numberOfLines={1}
-              style={{
-                fontWeight: status === "active" ? "bold" : "normal",
-                color: status === "active" ? theme.colors.primary : "black",
-              }}
-            >
-              {item.title}
-            </Text>
+            {/* --- UPDATED TITLE AREA --- */}
+            <View style={{ flexDirection: "row", alignItems: "center" }}>
+              <Text
+                variant="titleMedium"
+                numberOfLines={1}
+                style={{
+                  fontWeight: status === "active" || isNew ? "bold" : "normal",
+                  color: status === "active" ? theme.colors.primary : "black",
+                  flexShrink: 1,
+                }}
+              >
+                {item.title}
+              </Text>
+              {isNew && (
+                <Badge
+                  size={16}
+                  style={{
+                    backgroundColor: "red",
+                    marginLeft: 8,
+                    alignSelf: "center",
+                  }}
+                >
+                  {t("new")}
+                </Badge>
+              )}
+            </View>
+
             <Text variant="bodySmall" style={{ color: "#666" }}>
               {dateStr} • {timeStr}
             </Text>
@@ -79,7 +96,6 @@ export const MeetingCard = ({ item, onPress, t }: MeetingCardProps) => {
               </Text>
             )}
 
-            {/* NEW: Display Recording Status for Ended Meetings */}
             {status === "ended" && (
               <Text
                 variant="labelSmall"
@@ -94,10 +110,10 @@ export const MeetingCard = ({ item, onPress, t }: MeetingCardProps) => {
                 }}
               >
                 {isExpired
-                  ? t("video_expired") || "❌ Video Expired"
+                  ? t("video_expired")
                   : item.recording_url
-                    ? t("video_ready") || "▶️ Video Ready"
-                    : t("processing_video") || "⏳ Processing Video"}
+                    ? t("video_ready")
+                    : t("processing_video")}
               </Text>
             )}
           </View>

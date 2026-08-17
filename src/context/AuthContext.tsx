@@ -114,11 +114,52 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
   useEffect(() => {
     let profileSubscription: any = null;
+    // --- 1. ROBUST INITIALIZATION ---
+    const initialize = async () => {
+      try {
+        const {
+          data: { session },
+          error,
+        } = await supabase.auth.getSession();
+
+        // If the token is invalid/not found, catch it here before it bubbles up
+        if (
+          error &&
+          (error.message.includes("Refresh Token Not Found") ||
+            error.status === 400)
+        ) {
+          //console.log(
+          //  "Auth: Stale session detected on this device. Resetting...",
+          //);
+          await supabase.auth.signOut(); // Clear local storage completely
+          setUser(null);
+          setLoading(false);
+          return;
+        }
+
+        if (session?.user) {
+          await refreshUserProfile();
+        }
+      } catch (e) {
+        // Silently fail auth init
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    initialize();
 
     const {
       data: { subscription: authListener },
     } = supabase.auth.onAuthStateChange((event, session) => {
       //console.log("Auth Event Fired:", event);
+
+      // If we see a refresh error during a state change, force a signout
+      if (event === "TOKEN_REFRESHED" && !session) {
+        setUser(null);
+        setLoading(false);
+        return;
+      }
 
       if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
         // CRITICAL FIX: Do NOT 'await' here.

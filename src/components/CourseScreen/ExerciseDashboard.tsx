@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { ScrollView, TouchableOpacity, View } from "react-native";
 import {
   Avatar,
+  Badge,
   Button,
   Chip,
   Divider,
@@ -55,19 +56,21 @@ export default function ExerciseDashboard(props: any) {
     setSolutionDialogVisible,
     handleSolutionFileClick,
     domain,
+    sessionLastSeen,
+    viewedItems,
+    markItemViewed,
   } = props;
   const [isLocalLoading, setIsLocalLoading] = useState(true);
+  const viewed = viewedItems || new Set();
 
   useEffect(() => {
-    // Whenever the active exercise changes, trigger a small loading buffer
-    // This prevents the "flash" of the unlocked state while parent data syncs
     setIsLocalLoading(true);
     const timer = setTimeout(() => {
       setIsLocalLoading(false);
-    }, 400); // 400ms is usually enough for the DB query to resolve and prop to update
+    }, 400);
 
     return () => clearTimeout(timer);
-  }, [activeExercise?.id]); // Watch for ID change
+  }, [activeExercise?.id]);
 
   const groupedSubmissions = useMemo(() => {
     const groups: Record<string, any[]> = {};
@@ -83,16 +86,14 @@ export default function ExerciseDashboard(props: any) {
   const deadline = new Date(activeExercise.deadline);
   const now = new Date();
 
-  // --- NEW: LOCKING LOGIC ---
   const isExpired = now > deadline;
   const mySubmissions = submissions.filter(
     (s: any) => s.user_id === user?.user_id,
   );
-  // Check if ANY file submitted by this student has been given a grade
+
   const hasBeenGraded = mySubmissions.some(
     (s: any) => s.grade !== null && s.grade !== undefined && s.grade !== "",
   );
-  // The exercise is locked for the student if time is up OR the teacher has already graded it
   const isLocked = isExpired || hasBeenGraded;
 
   return (
@@ -107,9 +108,14 @@ export default function ExerciseDashboard(props: any) {
           }}
         >
           <View style={{ flex: 1 }}>
-            <Text variant="headlineMedium" style={{ fontWeight: "bold" }}>
-              {activeExercise.title}
-            </Text>
+            {/* UPDATED: USING CLICKABLE TEXT FOR TITLE */}
+            <RenderCourseLinkText
+              text={activeExercise.title || ""}
+              theme={theme}
+              domain={domain}
+              variant="headlineMedium"
+              style={{ fontWeight: "bold" }}
+            />
             <Chip
               icon="clock-outline"
               style={{ alignSelf: "flex-start", marginVertical: 10 }}
@@ -151,13 +157,15 @@ export default function ExerciseDashboard(props: any) {
 
         {/* --- DESCRIPTION --- */}
         <View style={{ marginBottom: 20 }}>
-          <Text
+          {/* UPDATED: USING CLICKABLE TEXT FOR DESCRIPTION */}
+          <RenderCourseLinkText
+            text={activeExercise.description || ""}
+            theme={theme}
+            domain={domain}
             variant="bodyLarge"
             numberOfLines={isDescExpanded ? undefined : 4}
             style={{ lineHeight: 22 }}
-          >
-            {activeExercise.description}
-          </Text>
+          />
           {activeExercise.description.length > 100 && (
             <TouchableOpacity
               onPress={() => setIsDescExpanded(!isDescExpanded)}
@@ -176,7 +184,6 @@ export default function ExerciseDashboard(props: any) {
         {/* ========================================== */}
         {user?.role !== "admin" && (
           <View style={{ marginTop: 10 }}>
-            {/* --- NEW: LOCAL LOADING GUARD --- */}
             {isLocalLoading ? (
               <View style={{ padding: 30, alignItems: "center" }}>
                 <ProgressBar
@@ -190,7 +197,6 @@ export default function ExerciseDashboard(props: any) {
               </View>
             ) : (
               <>
-                {/* --- UPLOADING STATUS --- */}
                 {isUploading && (
                   <View style={{ marginBottom: 20 }}>
                     <Text
@@ -212,7 +218,6 @@ export default function ExerciseDashboard(props: any) {
                   </View>
                 )}
 
-                {/* --- INPUT SURFACE: SHOW ONLY IF NOT LOCKED --- */}
                 {!isLocked ? (
                   <Surface
                     style={{
@@ -308,7 +313,6 @@ export default function ExerciseDashboard(props: any) {
                     )}
                   </Surface>
                 ) : (
-                  /* --- LOCK WARNING BOX --- */
                   <View
                     style={{
                       padding: 15,
@@ -338,7 +342,6 @@ export default function ExerciseDashboard(props: any) {
 
                 <Divider style={{ marginVertical: 15 }} />
 
-                {/* --- MY UPLOADS SECTION --- */}
                 <View
                   style={{
                     flexDirection: "row",
@@ -364,135 +367,172 @@ export default function ExerciseDashboard(props: any) {
                     {t("no_files_uploaded_yet")}
                   </Text>
                 ) : (
-                  mySubmissions.map((sub: any) => (
-                    <Surface
-                      key={sub.id}
-                      style={{
-                        marginBottom: 10,
-                        borderRadius: 8,
-                        backgroundColor: "white",
-                        overflow: "hidden",
-                      }}
-                      elevation={1}
-                    >
-                      <List.Item
-                        onPress={() => handleViewSubmission(sub)}
-                        title={
-                          sub.file_type === "text"
-                            ? t("text_response")
-                            : sub.file_type.toUpperCase()
-                        }
-                        description={`${new Date(sub.submitted_at).toLocaleString()}`}
-                        left={(p) => (
-                          <Avatar.Icon
-                            {...p}
-                            size={40}
-                            icon={
-                              sub.file_type === "text"
-                                ? "text-box"
-                                : sub.file_type === "pdf"
-                                  ? "file-pdf-box"
-                                  : sub.file_type === "video"
-                                    ? "video"
-                                    : sub.file_type === "audio"
-                                      ? "microphone"
-                                      : "image"
-                            }
-                            style={{
-                              backgroundColor: sub.grade
-                                ? "#e6fffa"
-                                : "#f0f0f0",
-                            }}
-                            color={sub.grade ? "green" : theme.colors.primary}
-                          />
-                        )}
-                        right={() => (
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                            }}
-                          >
-                            {sub.grade !== null && sub.grade !== undefined && (
-                              <View style={{ marginRight: 10 }}>
-                                <Text
-                                  style={{
-                                    color: "green",
-                                    fontWeight: "bold",
-                                    fontSize: 16,
-                                  }}
-                                >
-                                  {sub.grade} / {activeExercise.max_score}
-                                </Text>
-                              </View>
-                            )}
-                            {sub.file_type === "text" && !isLocked && (
-                              <Tooltip title={t("edit_text")}>
-                                <IconButton
-                                  icon="pencil"
-                                  size={20}
-                                  onPress={() => handleEditText(sub)}
-                                />
-                              </Tooltip>
-                            )}
-                            {!isLocked && (
-                              <Tooltip title={t("delete_file")}>
-                                <IconButton
-                                  icon="delete"
-                                  iconColor="red"
-                                  size={20}
-                                  onPress={() => handleDeleteSubmission(sub)}
-                                />
-                              </Tooltip>
-                            )}
-                          </View>
-                        )}
-                      />
-                      {sub.feedback && (
-                        <View
-                          style={{
-                            padding: 12,
-                            backgroundColor: "#f0fdf4",
-                            borderTopWidth: 1,
-                            borderColor: "#c6f6d5",
+                  mySubmissions.map((sub: any) => {
+                    const hasNewGrade =
+                      sub.grade !== null &&
+                      sub.grade !== undefined &&
+                      sub.updated_at &&
+                      sessionLastSeen &&
+                      new Date(sub.updated_at) > new Date(sessionLastSeen) &&
+                      !viewed.has(sub.id);
+                    return (
+                      <Surface
+                        key={sub.id}
+                        style={{
+                          marginBottom: 10,
+                          borderRadius: 8,
+                          backgroundColor: "white",
+                          overflow: "hidden",
+                        }}
+                        elevation={1}
+                      >
+                        <List.Item
+                          onPress={() => {
+                            if (markItemViewed) markItemViewed(sub.id);
+                            handleViewSubmission(sub);
                           }}
-                        >
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              marginBottom: 4,
-                            }}
-                          >
-                            <MaterialCommunityIcons
-                              name="comment-quote"
-                              size={16}
-                              color="#276749"
-                              style={{ marginRight: 6 }}
-                            />
-                            <Text
+                          title={
+                            <View
                               style={{
-                                fontWeight: "bold",
-                                fontSize: 12,
-                                color: "#276749",
+                                flexDirection: "row",
+                                alignItems: "center",
                               }}
                             >
-                              {t("teacher_feedback")}:
-                            </Text>
-                          </View>
-                          <Text
+                              <Text
+                                style={{
+                                  fontWeight: hasNewGrade ? "bold" : "normal",
+                                }}
+                              >
+                                {sub.file_type === "text"
+                                  ? t("text_response")
+                                  : sub.file_type.toUpperCase()}
+                              </Text>
+                              {hasNewGrade && (
+                                <Badge
+                                  size={16}
+                                  style={{
+                                    backgroundColor: "red",
+                                    marginLeft: 8,
+                                  }}
+                                >
+                                  {t("new_grade")}
+                                </Badge>
+                              )}
+                            </View>
+                          }
+                          description={`${new Date(sub.submitted_at).toLocaleString()}`}
+                          left={(p) => (
+                            <Avatar.Icon
+                              {...p}
+                              size={40}
+                              icon={
+                                sub.file_type === "text"
+                                  ? "text-box"
+                                  : sub.file_type === "pdf"
+                                    ? "file-pdf-box"
+                                    : sub.file_type === "video"
+                                      ? "video"
+                                      : sub.file_type === "audio"
+                                        ? "microphone"
+                                        : "image"
+                              }
+                              style={{
+                                backgroundColor: sub.grade
+                                  ? "#e6fffa"
+                                  : "#f0f0f0",
+                              }}
+                              color={sub.grade ? "green" : theme.colors.primary}
+                            />
+                          )}
+                          right={() => (
+                            <View
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                              }}
+                            >
+                              {sub.grade !== null &&
+                                sub.grade !== undefined && (
+                                  <View style={{ marginRight: 10 }}>
+                                    <Text
+                                      style={{
+                                        color: "green",
+                                        fontWeight: "bold",
+                                        fontSize: 16,
+                                      }}
+                                    >
+                                      {sub.grade} / {activeExercise.max_score}
+                                    </Text>
+                                  </View>
+                                )}
+                              {sub.file_type === "text" && !isLocked && (
+                                <Tooltip title={t("edit_text")}>
+                                  <IconButton
+                                    icon="pencil"
+                                    size={20}
+                                    onPress={() => handleEditText(sub)}
+                                  />
+                                </Tooltip>
+                              )}
+                              {!isLocked && (
+                                <Tooltip title={t("delete_file")}>
+                                  <IconButton
+                                    icon="delete"
+                                    iconColor="red"
+                                    size={20}
+                                    onPress={() => handleDeleteSubmission(sub)}
+                                  />
+                                </Tooltip>
+                              )}
+                            </View>
+                          )}
+                        />
+                        {sub.feedback && (
+                          <View
                             style={{
-                              fontSize: 14,
-                              color: "#2f855a",
-                              lineHeight: 20,
+                              padding: 12,
+                              backgroundColor: "#f0fdf4",
+                              borderTopWidth: 1,
+                              borderColor: "#c6f6d5",
                             }}
                           >
-                            {sub.feedback}
-                          </Text>
-                        </View>
-                      )}
-                    </Surface>
-                  ))
+                            <View
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                marginBottom: 4,
+                              }}
+                            >
+                              <MaterialCommunityIcons
+                                name="comment-quote"
+                                size={16}
+                                color="#276749"
+                                style={{ marginRight: 6 }}
+                              />
+                              <Text
+                                style={{
+                                  fontWeight: "bold",
+                                  fontSize: 12,
+                                  color: "#276749",
+                                }}
+                              >
+                                {t("teacher_feedback")}:
+                              </Text>
+                            </View>
+                            <Text
+                              style={{
+                                fontSize: 14,
+                                color: "#2f855a",
+                                lineHeight: 20,
+                              }}
+                            >
+                              {sub.feedback}
+                            </Text>
+                          </View>
+                        )}
+                      </Surface>
+                    );
+                  })
                 )}
               </>
             )}
@@ -544,8 +584,6 @@ export default function ExerciseDashboard(props: any) {
               const studentId = studentSubs[0]?.user_id;
 
               const totalSubs = studentSubs.length;
-
-              // Find all submissions that have been graded
               const gradedSubmissions = studentSubs.filter(
                 (s: any) =>
                   s.grade !== null && s.grade !== undefined && s.grade !== "",
@@ -554,8 +592,6 @@ export default function ExerciseDashboard(props: any) {
               const gradingPct =
                 totalSubs > 0 ? (gradedSubsCount / totalSubs) * 100 : 0;
 
-              // --- NEW: Calculate Total Score ---
-              // Add up the grades from all graded submissions
               const totalScore = gradedSubmissions.reduce(
                 (sum: number, sub: any) => sum + Number(sub.grade),
                 0,
@@ -581,7 +617,6 @@ export default function ExerciseDashboard(props: any) {
                         </Text>
                       </Text>
 
-                      {/* --- NEW: Display Running Total / Max Score --- */}
                       {gradedSubsCount > 0 && (
                         <Text
                           style={{
@@ -731,11 +766,11 @@ export default function ExerciseDashboard(props: any) {
                 </List.Accordion>
               );
             })}
-          </> // <--- FIX IS HERE: Closed the Admin block here!
+          </>
         )}
 
         {/* ========================================== */}
-        {/* --- SOLUTION SECTION (NOW SECURED) ---     */}
+        {/* --- SOLUTION SECTION ---                   */}
         {/* ========================================== */}
         {activeExercise.solution_type === "mixed" &&
           activeExercise.solution_content && (
@@ -779,7 +814,6 @@ export default function ExerciseDashboard(props: any) {
                 const isAvailable = now >= availDate;
                 const isExpired = expDate && now > expDate;
 
-                // --- NEW: ACCESS CONTROL CHECKS ---
                 const hasSubmitted = mySubmissions.length > 0;
 
                 let excludedUsersList: any[] = [];
@@ -799,12 +833,10 @@ export default function ExerciseDashboard(props: any) {
                 const isExcludedByNonSubmission =
                   activeExercise.exclude_non_submitters && !hasSubmitted;
 
-                // Final Access Boolean
                 const hasAccessRight =
                   isAdmin ||
                   (!isSpecificallyExcluded && !isExcludedByNonSubmission);
 
-                // --- 1. STUDENT BLOCKED BY ACCESS RULES ---
                 if (!hasAccessRight) {
                   return (
                     <View
@@ -843,7 +875,6 @@ export default function ExerciseDashboard(props: any) {
                   );
                 }
 
-                // --- 2. STUDENT PENDING VIEW: SOLUTION UPLOADED BUT NOT YET TIME ---
                 if (!isAdmin && !isAvailable) {
                   return (
                     <View
@@ -895,7 +926,6 @@ export default function ExerciseDashboard(props: any) {
                   );
                 }
 
-                // --- 3. STUDENT EXPIRED VIEW: VIEWING PERIOD OVER ---
                 if (!isAdmin && isExpired) {
                   return (
                     <View
@@ -921,7 +951,6 @@ export default function ExerciseDashboard(props: any) {
                   );
                 }
 
-                // --- 4. ACTIVE VIEW (ADMIN OR AVAILABLE TO STUDENT) ---
                 let items = [];
                 try {
                   items = JSON.parse(activeExercise.solution_content);
@@ -959,6 +988,7 @@ export default function ExerciseDashboard(props: any) {
                               marginBottom: 10,
                             }}
                           >
+                            {/* ALREADY USES OUR CLICKABLE TEXT EXTENSION */}
                             <RenderCourseLinkText
                               text={item.content}
                               theme={theme}

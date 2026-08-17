@@ -14,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
+  LogBox,
   PanResponder,
   Platform,
   View,
@@ -24,11 +25,15 @@ import {
   ProgressBar,
   Text,
 } from "react-native-paper";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import { CustomAlertComponent } from "../src/components/ui/CustomAlertComponent";
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
 import { db } from "../src/data_base/supabaseClient";
 import { useTranslation } from "../src/hooks/useTranslation";
+
+LogBox.ignoreLogs([
+  "Looks like you have configured linking in multiple places",
+]);
 
 // Theme Configuration
 const theme = {
@@ -51,7 +56,7 @@ Notifications.setNotificationHandler({
     shouldShowBanner: true,
     shouldShowList: true,
     shouldPlaySound: true,
-    shouldSetBadge: false,
+    shouldSetBadge: true,
   }),
 });
 
@@ -220,9 +225,6 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
 
   // --- 1. NOTIFICATION LOGIC ---
   useEffect(() => {
-    // WEB FIX: Skip Push Notification setup on Web for now (requires Service Workers)
-    if (Platform.OS === "web") return;
-
     registerForPushNotificationsAsync().then(async (token) => {
       if (token && user) {
         await db.updatePushToken(user.user_id, token);
@@ -489,8 +491,13 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
   }
 
   return (
-    <SafeAreaView
-      edges={["top", "bottom", "left", "right"]}
+    <View
+      //edges={[
+      //  "top",
+      //  //"bottom",
+      //  "left",
+      //  "right",
+      //]}
       style={{ flex: 1, backgroundColor: theme.colors.background }}
       {...(Platform.OS !== "web" ? panResponder.panHandlers : {})}
     >
@@ -524,24 +531,46 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
         <Stack.Screen name="screens/YouTubeVideoListScreen" />
         <Stack.Screen name="screens/YouTubePlayerScreen" />
         <Stack.Screen name="screens/DynamicChat" />
+        <Stack.Screen
+          name="screens/PrivateMessagesScreen"
+          options={{ title: t("private_messages") || "Messages" }}
+        />
         <Stack.Screen name="screens/DynamicCourse" />
         <Stack.Screen
           name="screens/MeetingSchedulerScreen"
           options={{ title: t("layout_meetings") }}
         />
       </Stack>
-    </SafeAreaView>
+    </View>
   );
 }
 
 // --- PUSH NOTIFICATION HELPER ---
 async function registerForPushNotificationsAsync() {
-  if (Platform.OS === "web") {
-    // Web Push requires Service Workers (VAPID).
-    // Return null to avoid crashing standard Expo logic.
-    return null;
-  }
   let token;
+
+  if (Platform.OS === "web") {
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") return null;
+
+      const vapidKey = process.env.EXPO_PUBLIC_VAPID_KEY;
+
+      // Register the service worker and get the raw browser subscription
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: vapidKey,
+      });
+
+      // We return the RAW JSON string to store in Supabase
+      return JSON.stringify(subscription);
+    } catch (e) {
+      console.error("WEB SUBSCRIPTION ERROR:", e);
+      return null;
+    }
+  }
+
   if (Platform.OS === "android") {
     await Notifications.setNotificationChannelAsync("default", {
       name: "Default",

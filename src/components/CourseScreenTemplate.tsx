@@ -13,7 +13,7 @@ import {
 } from "react-native-paper";
 // Context & DB
 import { useAuth } from "../context/AuthContext";
-import { db } from "../data_base/supabaseClient";
+import { db, supabase } from "../data_base/supabaseClient";
 import { useTranslation } from "../hooks/useTranslation";
 
 // --- NEW EXTRACTED HOOKS ---
@@ -63,13 +63,40 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
 
   useFocusEffect(
     React.useCallback(() => {
-      if (user && domain) {
-        // Mark this course domain as "seen" to clear the notification badge
-        db.markDomainAsRead(user.user_id, domain).catch((err) => {
-          console.error("Failed to mark course as read:", err);
-        });
-      }
-    }, [user, domain]),
+      let isMounted = true;
+      const initReadState = async () => {
+        if (user && domain) {
+          // 1. Capture the timestamp (from Home Screen params OR fetch if Deep Linked)
+          if (params.lastSeen && !sessionLastSeen) {
+            setSessionLastSeen(params.lastSeen as string);
+          } else if (!sessionLastSeen) {
+            try {
+              const { data } = await supabase
+                .from("user_last_seen")
+                .select("last_seen_at")
+                .eq("user_id", user.user_id)
+                .eq("domain_slug", domain)
+                .single();
+              if (isMounted)
+                setSessionLastSeen(
+                  data?.last_seen_at || "1970-01-01T00:00:00Z",
+                );
+            } catch (e) {
+              if (isMounted) setSessionLastSeen("1970-01-01T00:00:00Z");
+            }
+          }
+
+          // 2. Mark this course domain as "seen" in the Database
+          db.markDomainAsRead(user.user_id, domain).catch((err) => {
+            //console.error("Failed to mark course as read:", err);
+          });
+        }
+      };
+      initReadState();
+      return () => {
+        isMounted = false;
+      };
+    }, [user, domain, params.lastSeen]),
   );
 
   // ==========================================
@@ -152,6 +179,9 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
   const [progressDialogVisible, setProgressDialogVisible] = useState(false);
   const [headerMenuVisible, setHeaderMenuVisible] = useState(false);
   const menuLock = useRef(false);
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [sessionLastSeen, setSessionLastSeen] = useState<string | null>(null);
+  const [viewedItems, setViewedItems] = useState<Set<string>>(new Set());
 
   // ==========================================
   // 2. EXTRACTED CUSTOM HOOKS
@@ -265,6 +295,14 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     fetchCert();
   }, [user, domain]); // Removed selectedCourse dependency
 
+  const markItemViewed = useCallback((id: string) => {
+    setViewedItems((prev) => {
+      const updated = new Set(prev);
+      updated.add(id);
+      return updated;
+    });
+  }, []);
+
   // ==========================================
   // 4. CORE FUNCTIONS (Preserved exactly as they were)
   // ==========================================
@@ -369,8 +407,12 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       } else if (type === "exercise" && exercise) {
         setSidebarMode("exercises");
         setSelectedCourse(exercise.course_name);
-        await loadExercisesForCourse(exercise.course_name);
-        handleExerciseClick(exercise);
+        // Use the ID from the database row, not the name
+        const folderId = exercise.course_folder_id;
+        if (folderId) {
+          await loadExercisesForCourse(folderId);
+          handleExerciseClick(exercise);
+        }
       }
     } catch (e) {
       setLoadingContent(false);
@@ -381,20 +423,36 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
   };
 
   const toggleCourseAccordion = (courseName: string) => {
-    if (selectedCourse === courseName) setSelectedCourse(null);
-    else {
+    if (selectedCourse === courseName) {
+      setSelectedCourse(null);
+    } else {
       setSelectedCourse(courseName);
-      if (sidebarMode === "exercises") loadExercisesForCourse(courseName);
+
+      // FIND THE FOLDER ID
+      const folderId = courses[courseName]?.[0]?.folder_id;
+
+      // Only load if we are in exercise mode and we have a valid folderId
+      if (sidebarMode === "exercises" && folderId) {
+        loadExercisesForCourse(folderId); // Pass the ID, not the Name
+      }
     }
   };
 
   const switchSidebarMode = (val: string) => {
     setSidebarMode(val);
-    if (selectedCourse && val === "exercises")
-      loadExercisesForCourse(selectedCourse);
-  };
 
+    if (selectedCourse && val === "exercises") {
+      const folderId = courses[selectedCourse]?.[0]?.folder_id;
+      if (folderId) {
+        // Prevent firing if we are already fetching
+        loadExercisesForCourse(folderId);
+      } else {
+        //console.warn("Could not find folder ID for course:", selectedCourse);
+      }
+    }
+  };
   const handleResourceSelect = async (res: any) => {
+    markItemViewed(res.id);
     // --- NEW: VISIBILITY CHECK ---
     const now = new Date();
     const isAdmin = user?.role === "admin";
@@ -426,6 +484,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
   };
 
   const handleExerciseClick = async (ex: any) => {
+    markItemViewed(ex.id);
     setActiveExercise(ex);
     setIsDescExpanded(false);
     setActiveResource(null);
@@ -922,23 +981,41 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     }
   };
 
-  const openExerciseDialog = (exerciseToEdit: any = null) => {
+  const openExerciseDialog = (
+    exerciseToEdit: any = null,
+    folderId: string | null = null,
+  ) => {
     if (exerciseToEdit) {
       setEditingExerciseId(exerciseToEdit.id);
       setExTitle(exerciseToEdit.title);
       setExDesc(exerciseToEdit.description);
       setExDate(new Date(exerciseToEdit.deadline));
+      setActiveFolderId(exerciseToEdit.course_folder_id); // If editing, keep the existing link
     } else {
       setEditingExerciseId(null);
       setExTitle("");
       setExDesc("");
       setExDate(new Date());
+      setActiveFolderId(folderId); // This comes from the sidebar click
     }
     setExerciseDialogVisible(true);
   };
 
   const handleSaveExercise = async () => {
-    if (!exTitle || !selectedCourse) return;
+    // 1. Validation & Type Guard
+    if (!exTitle.trim() || !selectedCourse) {
+      Alert.alert(t("error"), t("title_required"));
+      return;
+    }
+
+    // 2. Ensure we have a folder ID (The TypeScript Fix)
+    if (!activeFolderId) {
+      Alert.alert(t("error"), t("system_error"));
+      return;
+    }
+
+    // Now TypeScript knows activeFolderId is definitely a string
+    const folderId: string = activeFolderId;
 
     const maxScoreNum = parseInt(exMaxScore);
     if (isNaN(maxScoreNum) || maxScoreNum <= 0) {
@@ -968,31 +1045,39 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
             max_score: maxScoreNum,
           });
         }
-        if (selectedCourse) loadExercisesForCourse(selectedCourse);
+        if (activeFolderId) {
+          await loadExercisesForCourse(activeFolderId);
+        }
       }
     } else {
-      const newEx = await db.createExercise(
-        selectedCourse,
-        exTitle,
-        exDesc,
-        exDate,
-        domain,
-        maxScoreNum,
-      );
-      if (newEx && user) {
-        // --- SEND BROADCAST FOR NEW EXERCISE ---
-        const deadlineStr = exDate.toLocaleDateString();
-        db.sendBroadcast(
-          domain,
-          user.user_id,
-          "exercise",
+      if (user) {
+        const newEx = await db.createExercise(
+          selectedCourse,
           exTitle,
-          newEx.id,
-          `${t("due_on")} ${deadlineStr} ${t("max_score_")} ${maxScoreNum})`, // Context!
-        ).catch(() => {});
+          exDesc,
+          exDate,
+          domain,
+          maxScoreNum,
+          folderId,
+          user.user_id,
+        );
+        if (newEx && user) {
+          // --- SEND BROADCAST FOR NEW EXERCISE ---
+          const deadlineStr = exDate.toLocaleDateString();
+          db.sendBroadcast(
+            domain,
+            user.user_id,
+            "exercise",
+            exTitle,
+            newEx.id,
+            `${t("due_on")} ${deadlineStr} ${t("max_score_")} ${maxScoreNum})`, // Context!
+          ).catch(() => {});
 
-        Alert.alert(t("success"), t("exercise_posted"));
-        if (selectedCourse) loadExercisesForCourse(selectedCourse);
+          Alert.alert(t("success"), t("exercise_posted"));
+          if (activeFolderId) {
+            await loadExercisesForCourse(activeFolderId);
+          }
+        }
       }
     }
     setExerciseDialogVisible(false);
@@ -1238,36 +1323,41 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     }
   };
 
-  // Find this function in CourseScreenTemplate.tsx and replace it
   const handleDeleteCourseConfirm = async () => {
     setDeleteCourseDialogVisible(false);
-
     setIsUploading(true);
     setUploadStatus(t("deleting_course_files"));
 
+    // Find the folderId from the local state before deleting
+    const folderId = courses[editingCourseName]?.[0]?.folder_id;
+
+    if (!folderId) {
+      setIsUploading(false);
+      Alert.alert(t("error"), t("folder_delete_not_found"));
+      return;
+    }
+
     try {
-      const filesToDelete = courses[editingCourseName] || [];
-      for (const f of filesToDelete) {
-        await db.deleteCourseEntry(f.id);
-      }
+      // CALL THE NEW LINKED DELETION
+      const success = await db.deleteWholeCourse(
+        domain,
+        editingCourseName,
+        folderId,
+      );
 
-      await fetchCourses();
-
-      setTimeout(() => {
-        setIsUploading(false);
-        setDialogVisible(false); // Close the main dialog
-
-        if (selectedCourse === editingCourseName) {
-          setSelectedCourse(null);
-        }
-
+      if (success) {
+        await fetchCourses();
         // Force a layout refresh for Web
         if (Platform.OS === "web") {
           window.dispatchEvent(new Event("resize")); // Hack to force web layout recalc
         }
-
-        Alert.alert(t("success"), t("course_deleted"));
-      }, 100);
+        setTimeout(() => {
+          setIsUploading(false);
+          setDialogVisible(false);
+          if (selectedCourse === editingCourseName) setSelectedCourse(null);
+          Alert.alert(t("success"), t("course_deleted"));
+        }, 100);
+      }
     } catch (e) {
       setIsUploading(false);
       Alert.alert(t("error"), t("fail_delete_course"));
@@ -1343,9 +1433,12 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
 
     // Save to DB
     const success = await db.updateAllExerciseOrders(currentIds);
+    const folderId = selectedCourse
+      ? courses[selectedCourse]?.[0]?.folder_id
+      : null;
 
-    if (success && selectedCourse) {
-      await loadExercisesForCourse(selectedCourse); // Refresh the list from the hook
+    if (success && folderId) {
+      await loadExercisesForCourse(folderId); // Refresh the list from the hook
     } else {
       Alert.alert(t("error") || "Error", t("fail_reoder"));
     }
@@ -1362,11 +1455,14 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
 
     try {
       const success = await db.deleteExercise(activeExercise.id);
+      const folderId = selectedCourse
+        ? courses[selectedCourse]?.[0]?.folder_id
+        : null;
 
       if (success) {
         // 2. REFRESH DATA FIRST
-        if (selectedCourse) {
-          await loadExercisesForCourse(selectedCourse);
+        if (folderId) {
+          await loadExercisesForCourse(folderId);
         }
 
         // 3. FORCE STATE UPDATE
@@ -1393,9 +1489,14 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
       await fetchCourses();
 
       if (selectedCourse) {
-        await loadExercisesForCourse(selectedCourse);
-      }
+        // NOTE: We look inside the freshly fetched 'courses' object
+        const freshCourses = await db.getCoursesFormatted(domain);
+        const folderId = freshCourses[selectedCourse]?.[0]?.folder_id;
 
+        if (folderId) {
+          await loadExercisesForCourse(folderId);
+        }
+      }
       if (activeExercise) {
         // We re-fetch the exercise directly to get the latest version
         const freshExercise = await db.getExerciseById(activeExercise.id);
@@ -1436,6 +1537,7 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
     // 2. If an exercise dashboard is open, close it to go back to "Empty View"
     if (activeExercise) {
       setActiveExercise(null);
+      setActiveFolderId(null); // Reset the ID link
       return;
     }
   };
@@ -1538,9 +1640,12 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
           setGradingDialog={setGradingDialog}
           setSelectedSubmission={setSelectedSubmission}
           setSolutionDialogVisible={setSolutionDialogVisible}
-          setActiveResource={setActiveResource} // So students can view the solution file
-          domain={domain} // Needed for parsing links
-          handleSolutionFileClick={handleSolutionFileClick} // <--- PASS THIS
+          setActiveResource={setActiveResource}
+          domain={domain}
+          handleSolutionFileClick={handleSolutionFileClick}
+          sessionLastSeen={sessionLastSeen}
+          viewedItems={viewedItems}
+          markItemViewed={markItemViewed}
         />
       );
     }
@@ -1589,6 +1694,8 @@ export default function CourseScreenTemplate({ domain, title }: Props) {
         handleReorderCourse={handleReorderCourse}
         handleReorderExercise={handleReorderExercise}
         loadExercisesForCourse={loadExercisesForCourse}
+        sessionLastSeen={sessionLastSeen}
+        viewedItems={viewedItems}
       />
 
       {/* 2. MAIN CONTENT AREA */}

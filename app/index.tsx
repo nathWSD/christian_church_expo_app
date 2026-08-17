@@ -2,9 +2,10 @@ import SecureImage from "@/src/components/SecureImage";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
 import * as Notifications from "expo-notifications";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  AppState,
   Image,
   Platform,
   RefreshControl,
@@ -32,7 +33,12 @@ import {
   useTheme,
 } from "react-native-paper";
 
-import { SafeAreaView } from "react-native-safe-area-context";
+import Constants from "expo-constants";
+import * as Linking from "expo-linking";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { CustomAlert as Alert } from "../src/components/ui/CustomAlert";
 import { useAuth } from "../src/context/AuthContext";
 import { db, supabase } from "../src/data_base/supabaseClient";
@@ -52,6 +58,109 @@ type Project = {
   logo_url?: string;
 };
 
+// 1. Define the props the card needs
+interface ProjectCardProps {
+  project: Project;
+  user: any;
+  unreadCount: number;
+  onPress: (project: Project) => void;
+  onLongPress: (project: Project) => void;
+}
+
+// 2. Wrap the card in React.memo
+const ProjectCard = React.memo(
+  ({ project, user, unreadCount, onPress, onLongPress }: ProjectCardProps) => {
+    const [isHovered, setIsHovered] = useState(false);
+    const isWeb = Platform.OS === "web";
+
+    // Access check logic stays here, but it's now stable
+    const hasAccess =
+      user?.role === "admin" ||
+      !user?.domains ||
+      user?.domains.includes(project.domain_slug) ||
+      project.is_protected;
+
+    if (!hasAccess) return null;
+
+    // Determine path: logo or user avatar for "account"
+    let imagePath = project.logo_url;
+    if (project.domain_slug === "account" && user?.avatar_url) {
+      imagePath = user.avatar_url;
+    }
+
+    return (
+      <TouchableOpacity
+        style={[
+          styles.card,
+          { backgroundColor: project.color },
+          isWeb &&
+            isHovered && {
+              filter: "brightness(0.85)",
+              transform: [{ scale: 1.02 }],
+            },
+        ]}
+        onPress={() => onPress(project)}
+        onLongPress={() => onLongPress(project)}
+        activeOpacity={0.8}
+        {...(isWeb
+          ? {
+              onMouseEnter: () => setIsHovered(true),
+              onMouseLeave: () => setIsHovered(false),
+            }
+          : {})}
+      >
+        <View style={styles.cardContent}>
+          {unreadCount > 0 && (
+            <Badge
+              visible={unreadCount > 0}
+              size={24}
+              style={{ position: "absolute", top: 5, right: 5, zIndex: 10 }}
+            >
+              {unreadCount > 99 ? "99+" : unreadCount}
+            </Badge>
+          )}
+
+          {imagePath ? (
+            /* Use a stable cacheKey so the image logic never resets */
+            <SecureImage
+              path={imagePath}
+              style={styles.cardLogo}
+              cacheKey={imagePath} // This keeps the logo static during re-renders
+            />
+          ) : (
+            <MaterialCommunityIcons
+              name={project.icon}
+              size={48}
+              color="white"
+            />
+          )}
+          <Text
+            variant="titleMedium"
+            style={styles.cardTitle}
+            numberOfLines={1}
+          >
+            {project.title}
+          </Text>
+        </View>
+      </TouchableOpacity>
+    );
+  },
+  (prev, next) => {
+    // THIS IS THE MOST IMPORTANT PART:
+    // We only allow the card to re-render if:
+    // 1. The unread count changed
+    // 2. The project data changed (title or logo)
+    // 3. The user's avatar changed (for the account card)
+    return (
+      prev.unreadCount === next.unreadCount &&
+      prev.project.id === next.project.id &&
+      prev.project.logo_url === next.project.logo_url &&
+      prev.project.title === next.project.title &&
+      prev.user?.avatar_url === next.user?.avatar_url
+    );
+  },
+);
+
 export default function HomeScreen() {
   const { width } = useWindowDimensions();
   const isDesktop = width > 1024; // PC Breakpoint
@@ -64,6 +173,7 @@ export default function HomeScreen() {
 
   const cardWidth = isDesktop ? "23.5%" : isTablet ? "31.5%" : "47.5%";
   const gridGap = isDesktop ? 20 : 12;
+  const insets = useSafeAreaInsets();
 
   // --- DATA STATE ---
   const [projects, setProjects] = useState<Project[]>([]);
@@ -91,6 +201,38 @@ export default function HomeScreen() {
   const [meetingSelectorVisible, setMeetingSelectorVisible] = useState(false);
   const [uploadSelectorVisible, setUploadSelectorVisible] = useState(false);
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
+  const currentAppVersion = Constants.expoConfig?.version || "1.0.0";
+
+  const INTERNAL_VERSION_CODE = 6; // Increment this manually before building
+
+  const [updateInfo, setUpdateInfo] = useState<{
+    version: string;
+    url: string;
+  } | null>(null);
+
+  const checkVersion = async () => {
+    if (Platform.OS === "web") return;
+
+    const { data, error } = await supabase
+      .from("app_versions")
+      .select("latest_version, version_code, download_url")
+      .order("version_code", { ascending: false }) // Get the highest number
+      .limit(1)
+      .single();
+
+    if (data && !error) {
+      // Compare the DB version code to your internal hardcoded one
+      if (data.version_code > INTERNAL_VERSION_CODE) {
+        setUpdateInfo({ version: data.latest_version, url: data.download_url });
+      } else {
+        setUpdateInfo(null); // Hide if they are equal or newer
+      }
+    }
+  };
+
+  useEffect(() => {
+    checkVersion();
+  }, []);
 
   // --- LOAD DATA ---
   const loadProjects = async () => {
@@ -103,33 +245,51 @@ export default function HomeScreen() {
     setLoading(false);
   };
 
-  // Call this once in a useEffect or a button to test
-  // --- NEW: FETCH UNREAD COUNTS ---
+  // --- FETCH UNREAD COUNTS ---
   const loadUnreadCounts = async () => {
     if (!user) return;
 
+    // 1. Fetch the numbers from the database
     const counts = await db.getUnreadCounts(user.user_id);
     setUnreadCounts(counts);
 
+    // 2. ONLY update the native Badge count (No local notifications!)
     if (Platform.OS !== "web") {
       const totalUnread = Object.values(counts).reduce(
         (a, b) => (a as number) + (b as number),
         0,
       );
-
-      console.log("Calculated Total Unread for Badge:", totalUnread); // Check your terminal!
-
-      // Ensure the number is at least 0
       const finalBadgeCount = Math.max(0, totalUnread);
 
-      // This sends the number to the phone OS
+      // This updates the number on your app icon silently
       await Notifications.setBadgeCountAsync(finalBadgeCount);
-
-      // Verify if the OS accepted it
-      const check = await Notifications.getBadgeCountAsync();
-      console.log("Confirmed Badge Count on OS:", check);
     }
   };
+
+  // 1. REFRESH EVERY TIME THE SCREEN BECOMES VISIBLE (Navigating back)
+  useFocusEffect(
+    useCallback(() => {
+      if (user) {
+        loadProjects();
+        loadUnreadCounts();
+      }
+    }, [user]),
+  );
+
+  // 2. REFRESH WHEN APP WAKES UP FROM BACKGROUND
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextAppState) => {
+      if (nextAppState === "active" && user) {
+        //console.log("App returned to foreground. Refreshing counts...");
+        loadProjects();
+        loadUnreadCounts();
+      }
+    });
+
+    return () => {
+      subscription.remove();
+    };
+  }, [user]);
 
   useEffect(() => {
     loadProjects();
@@ -149,6 +309,7 @@ export default function HomeScreen() {
     // Listens to any new inserts in messages, courses, or meetings
     const subActivity = supabase
       .channel("activity_monitor")
+      // Messages
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "messages" },
@@ -156,9 +317,23 @@ export default function HomeScreen() {
       )
       .on(
         "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "messages" },
+        () => loadUnreadCounts(),
+      )
+
+      // Meetings
+      .on(
+        "postgres_changes",
         { event: "INSERT", schema: "public", table: "meetings" },
         () => loadUnreadCounts(),
       )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "meetings" },
+        () => loadUnreadCounts(),
+      )
+
+      // Courses
       .on(
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "courses" },
@@ -166,12 +341,26 @@ export default function HomeScreen() {
       )
       .on(
         "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "courses" },
+        () => loadUnreadCounts(),
+      )
+
+      // Certificates
+      .on(
+        "postgres_changes",
         { event: "INSERT", schema: "public", table: "certificates" },
         () => loadUnreadCounts(),
       )
       .on(
         "postgres_changes",
-        { event: "UPDATE", schema: "public", table: "submissions" },
+        { event: "UPDATE", schema: "public", table: "certificates" },
+        () => loadUnreadCounts(),
+      )
+
+      // Exercises
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "exercises" },
         () => loadUnreadCounts(),
       )
       .on(
@@ -179,6 +368,19 @@ export default function HomeScreen() {
         { event: "UPDATE", schema: "public", table: "exercises" },
         () => loadUnreadCounts(),
       )
+
+      // Submissions
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "submissions" },
+        () => loadUnreadCounts(),
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "submissions" },
+        () => loadUnreadCounts(),
+      )
+
       .subscribe();
 
     return () => {
@@ -240,7 +442,7 @@ export default function HomeScreen() {
   // 1. CREATE PROJECT
   const handleCreateProject = async () => {
     if (!newTitle.trim()) {
-      Alert.alert("Title required");
+      Alert.alert(t("title_required"));
       return;
     }
     setIsProcessing(true);
@@ -275,7 +477,7 @@ export default function HomeScreen() {
       setNewLogoUri(null);
       loadProjects();
     } else {
-      Alert.alert("Error", "Failed to create project");
+      Alert.alert(t("error"), t("project_create_failed"));
     }
   };
 
@@ -296,7 +498,7 @@ export default function HomeScreen() {
       if (newUrl) {
         updates.logo_url = newUrl;
       } else {
-        Alert.alert("Error", "Failed to upload new logo");
+        Alert.alert(t("error"), t("logo_error_upload"));
         setIsProcessing(false);
         return;
       }
@@ -311,7 +513,7 @@ export default function HomeScreen() {
       setEditLogoUri(null);
       loadProjects();
     } else {
-      Alert.alert("Error", "Failed to update project");
+      Alert.alert(t("error"), t("project_update_failed"));
     }
   };
 
@@ -327,18 +529,38 @@ export default function HomeScreen() {
   const handleCardPress = async (project: Project) => {
     if (!user) return;
 
-    // --- NEW: Mark as read immediately when clicking ---
-    await db.markDomainAsRead(user.user_id, project.domain_slug);
-
-    // Optimistically clear the badge from UI & Recalculate App Icon
-    setUnreadCounts((prev) => {
-      const updated = { ...prev, [project.domain_slug]: 0 };
-      if (Platform.OS !== "web") {
-        const newTotal = Object.values(updated).reduce((a, b) => a + b, 0);
-        Notifications.setBadgeCountAsync(newTotal);
+    // 1. FETCH THE OLD TIMESTAMP BEFORE OVERWRITING
+    let oldLastSeen = "1970-01-01T00:00:00Z";
+    try {
+      const { data } = await supabase
+        .from("user_last_seen")
+        .select("last_seen_at")
+        .eq("user_id", user.user_id)
+        .eq("domain_slug", project.domain_slug)
+        .single();
+      if (data && data.last_seen_at) {
+        oldLastSeen = data.last_seen_at;
       }
-      return updated;
-    });
+    } catch (e) {
+      //console.log("No previous last_seen_at found");
+    }
+
+    // 2. MARK AS READ
+    if (project.domain_slug !== "private_messages") {
+      await db.markDomainAsRead(user.user_id, project.domain_slug);
+
+      setUnreadCounts((prev) => {
+        const updated = { ...prev, [project.domain_slug]: 0 };
+        if (Platform.OS !== "web") {
+          const newTotal = Object.values(updated).reduce(
+            (a, b) => (a as number) + (b as number),
+            0,
+          );
+          Notifications.setBadgeCountAsync(newTotal);
+        }
+        return updated;
+      });
+    }
 
     // Handle routing as normal
     if (project.type === "static") {
@@ -348,18 +570,29 @@ export default function HomeScreen() {
         admin_panel: "/screens/UserManagementScreen",
         youtube_feed: "/screens/YouTubeChannelSelectScreen",
         meetings: "/screens/MeetingSchedulerScreen",
+        private_messages: "/screens/PrivateMessagesScreen",
       };
       if (staticRoutes[project.domain_slug])
         router.push(staticRoutes[project.domain_slug] as any);
     } else if (project.type === "chat") {
       router.push({
         pathname: "/screens/DynamicChat",
-        params: { domain: project.domain_slug, title: project.title },
+        // Pass lastSeen param
+        params: {
+          domain: project.domain_slug,
+          title: project.title,
+          lastSeen: oldLastSeen,
+        },
       });
     } else if (project.type === "course") {
       router.push({
         pathname: "/screens/DynamicCourse",
-        params: { domain: project.domain_slug, title: project.title },
+        // Pass lastSeen param
+        params: {
+          domain: project.domain_slug,
+          title: project.title,
+          lastSeen: oldLastSeen,
+        },
       });
     }
   };
@@ -370,88 +603,26 @@ export default function HomeScreen() {
     setMenuVisible(true);
   };
 
-  // --- CARD COMPONENT ---
-  const ProjectCard = ({ project }: { project: Project }) => {
-    //TODO fetch logos eagerly to prevent this refresh effect everytime if possible look for other solutions maybe cache
-    const [isHovered, setIsHovered] = useState(false);
-    const isWeb = Platform.OS === "web";
-
-    const hasAccess =
-      user?.role === "admin" ||
-      !user?.domains ||
-      user?.domains.includes(project.domain_slug) ||
-      project.is_protected;
-
-    if (!hasAccess) return null;
-
-    let imagePath = project.logo_url;
-    if (project.domain_slug === "account" && user?.avatar_url) {
-      imagePath = user.avatar_url;
-    }
-    // --- NEW: Get unread count for this specific card ---
-    const unreadCount = unreadCounts[project.domain_slug] || 0;
-
-    return (
-      <TouchableOpacity
-        style={[
-          styles.card,
-          { backgroundColor: project.color },
-          // Apply hover darkening only on Web
-          isWeb &&
-            isHovered && {
-              filter: "brightness(0.85)",
-              transform: [{ scale: 1.02 }],
-            },
-        ]}
-        onPress={() => handleCardPress(project)}
-        onLongPress={() => onLongPressCard(project)}
-        activeOpacity={0.8}
-        // Web Hover Events
-        {...(isWeb
-          ? {
-              onMouseEnter: () => setIsHovered(true),
-              onMouseLeave: () => setIsHovered(false),
-            }
-          : {})}
-      >
-        <View style={styles.cardContent}>
-          {/* --- NEW: Badge Rendering --- */}
-          {unreadCount > 0 && (
-            <Badge
-              visible={unreadCount > 0}
-              size={24}
-              style={{ position: "absolute", top: 5, right: 5, zIndex: 10 }}
-            >
-              {unreadCount > 99 ? "99+" : unreadCount}
-            </Badge>
-          )}
-
-          {imagePath ? (
-            <SecureImage path={imagePath} style={styles.cardLogo} />
-          ) : (
-            <MaterialCommunityIcons
-              name={project.icon}
-              size={48}
-              color="white"
-            />
-          )}
-          <Text
-            variant="titleMedium"
-            style={styles.cardTitle}
-            numberOfLines={1}
-          >
-            {project.title}
-          </Text>
-        </View>
-      </TouchableOpacity>
-    );
-  };
-
   if (!user) return null;
 
   return (
     <View style={styles.fullBleedContainer}>
-      <SafeAreaView style={{ flex: 1 }}>
+      {/* --- RED UPDATE BANNER --- */}
+      {updateInfo && Platform.OS !== "web" && (
+        <TouchableOpacity
+          style={styles.updateBanner}
+          onPress={() => Linking.openURL(updateInfo.url)}
+        >
+          <MaterialCommunityIcons name="update" size={20} color="white" />
+          <Text style={styles.updateText}>
+            {t("new_version_available")} ({updateInfo.version}).{" "}
+            {t("tap_here_update")}
+          </Text>
+        </TouchableOpacity>
+      )}
+      <SafeAreaView //edges={["top", "left", "right"]}
+        style={{ flex: 1 }}
+      >
         <StatusBar
           barStyle="light-content"
           backgroundColor={theme.colors.primary}
@@ -472,6 +643,13 @@ export default function HomeScreen() {
               <Text variant="titleLarge" style={styles.userNameText}>
                 {user.full_name}
               </Text>
+              {/* 3. CURRENT VERSION TAG (Always Visible on Mobile) */}
+
+              <View style={styles.versionBadge}>
+                <Text style={styles.versionBadgeText}>
+                  version {currentAppVersion}
+                </Text>
+              </View>
             </View>
             <Tooltip title={t("my_account")}>
               <TouchableOpacity
@@ -498,7 +676,10 @@ export default function HomeScreen() {
         </View>
 
         <ScrollView
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: 120 + insets.bottom },
+          ]}
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
           }
@@ -513,7 +694,13 @@ export default function HomeScreen() {
             ) : (
               projects.map((p) => (
                 <View key={p.id} style={{ width: cardWidth }}>
-                  <ProjectCard project={p} />
+                  <ProjectCard
+                    project={p}
+                    user={user}
+                    unreadCount={unreadCounts[p.domain_slug] || 0}
+                    onPress={handleCardPress} // Pass function reference
+                    onLongPress={onLongPressCard} // Pass function reference
+                  />
                 </View>
               ))
             )}
@@ -583,7 +770,10 @@ export default function HomeScreen() {
 
         {/* 2. BOTTOM NAVIGATION BAR */}
         <Surface
-          style={[styles.bottomNav, { width: isDesktop ? 500 : "90%" }]}
+          style={[
+            styles.bottomNav,
+            { width: isDesktop ? 500 : "90%", bottom: 25 + insets.bottom },
+          ]}
           elevation={4}
         >
           <Tooltip title={t("my_account")}>
@@ -889,6 +1079,36 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
+  updateBanner: {
+    backgroundColor: "#D32F2F", // Deep Red
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    zIndex: 1000,
+  },
+  updateText: {
+    color: "white",
+    fontWeight: "bold",
+    fontSize: 14,
+    textAlign: "center",
+  },
+  versionBadge: {
+    backgroundColor: "rgba(255,255,255,0.2)",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+    alignSelf: "flex-start",
+    marginTop: 5,
+  },
+  versionBadgeText: {
+    color: "white",
+    fontSize: 10,
+    fontWeight: "bold",
+    opacity: 0.9,
+  },
   welcomeText: { color: "rgba(255,255,255,0.8)", fontWeight: "300" },
   userNameText: { color: "white", fontWeight: "bold", marginTop: -5 },
   headerAvatar: { borderWidth: 2, borderColor: "white" },

@@ -11,7 +11,9 @@ import {
   ProgressBar,
   Searchbar,
   Surface,
+  Switch,
   Text,
+  TextInput,
 } from "react-native-paper";
 import { db } from "../../../data_base/supabaseClient";
 import { CustomAlert as Alert } from "../../ui/CustomAlert";
@@ -41,17 +43,21 @@ export default function CertificateGeneratorDialog(props: any) {
   const [viewMode, setViewMode] = useState<"list" | "edit">("list");
   const [searchQuery, setSearchQuery] = useState("");
 
+  // Track the R2 Storage Key for cleanup if they cancel
+  const [tempStoragePath, setTempStoragePath] = useState<string | null>(null);
   const [allUsers, setAllUsers] = useState<any[]>([]);
   const [selectedStudent, setSelectedStudent] = useState<any>(null);
   const [totalScore, setTotalScore] = useState<number>(0);
   const [existingCertUrl, setExistingCertUrl] = useState<string | null>(null);
 
+  // Added for manual name and tutor name
+  const [manualName, setManualName] = useState("");
+  const [tutorName, setTutorName] = useState("");
+  const [useManualName, setUseManualName] = useState(false);
+
   const [logoUri, setLogoUri] = useState<string | null>(null);
   const [signatureUri, setSignatureUri] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
-
-  // Track the R2 Storage Key for cleanup if they cancel
-  const [tempStoragePath, setTempStoragePath] = useState<string | null>(null);
 
   useEffect(() => {
     if (visible && !localVisibleOverride && !isPreviewActive) {
@@ -141,13 +147,17 @@ export default function CertificateGeneratorDialog(props: any) {
     const signatureBase64 = await getBase64FromUrl(signatureUri);
     const today = new Date().toLocaleDateString();
 
+    // Logic: Use manual name input if the toggle is on, otherwise use DB name
+    const finalName = useManualName ? manualName : selectedStudent.full_name;
+
     return generateCertificateHTML(
-      selectedStudent.full_name,
+      finalName,
       title || "Full Curriculum",
-      totalScore,
+      totalScore, // Automated score from DB logic remains unchanged
       today,
       logoBase64,
       signatureBase64,
+      tutorName, // Passing the written tutor name here
       t,
     );
   };
@@ -388,16 +398,74 @@ export default function CertificateGeneratorDialog(props: any) {
                     }}
                     elevation={1}
                   >
-                    <Text
-                      variant="titleMedium"
-                      numberOfLines={2}
-                      style={{ fontWeight: "bold", marginBottom: 6 }}
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                      }}
                     >
-                      {selectedStudent.full_name}
-                    </Text>
-                    <Text variant="bodySmall" style={{ color: "gray" }}>
-                      {t("calculated_score")}: {totalScore} pts
-                    </Text>
+                      <Text
+                        variant="titleMedium"
+                        style={{ fontWeight: "bold", flex: 1 }}
+                      >
+                        {selectedStudent.full_name}
+                      </Text>
+                      {/* Toggle to allow manual name override */}
+                      <View
+                        style={{ flexDirection: "row", alignItems: "center" }}
+                      >
+                        <Text variant="bodySmall" style={{ marginRight: 5 }}>
+                          {t("custom_name") || "Edit Name"}
+                        </Text>
+                        <Switch
+                          value={useManualName}
+                          onValueChange={(val) => {
+                            setUseManualName(val);
+                            if (val) setManualName(selectedStudent.full_name);
+                          }}
+                        />
+                      </View>
+                    </View>
+
+                    {useManualName && (
+                      <TextInput
+                        label={t("student_name")}
+                        value={manualName}
+                        onChangeText={setManualName}
+                        mode="outlined"
+                        dense
+                        style={{ marginTop: 10, backgroundColor: "white" }}
+                      />
+                    )}
+
+                    <View
+                      style={{
+                        marginTop: 10,
+                        borderTopWidth: 1,
+                        borderTopColor: "#ccc",
+                        paddingTop: 10,
+                      }}
+                    >
+                      <Text
+                        variant="bodyMedium"
+                        style={{
+                          fontWeight: "bold",
+                          color: theme.colors.primary,
+                        }}
+                      >
+                        {t("calculated_score")}: {totalScore} {t("points")}
+                      </Text>
+                    </View>
+
+                    <TextInput
+                      label={t("tutor_name") || "Tutor Name"}
+                      value={tutorName}
+                      onChangeText={setTutorName}
+                      mode="outlined"
+                      placeholder={t("signature_name")}
+                      style={{ marginTop: 15, backgroundColor: "white" }}
+                    />
 
                     {existingCertUrl && (
                       <Button
@@ -421,8 +489,6 @@ export default function CertificateGeneratorDialog(props: any) {
                       mode="outlined"
                       icon={logoUri ? "check" : "upload"}
                       style={{ flex: 1 }}
-                      contentStyle={{ paddingVertical: 5 }}
-                      labelStyle={{ fontSize: isMobile ? 12 : 14 }}
                       onPress={async () => {
                         const r = await DocumentPicker.getDocumentAsync({
                           type: "image/*",
@@ -430,17 +496,13 @@ export default function CertificateGeneratorDialog(props: any) {
                         if (!r.canceled) setLogoUri(r.assets[0].uri);
                       }}
                     >
-                      {logoUri
-                        ? t("logo_ok") || "Logo OK"
-                        : t("logo") || "Logo"}
+                      {t("logo")}
                     </Button>
 
                     <Button
                       mode="outlined"
                       icon={signatureUri ? "check" : "upload"}
                       style={{ flex: 1 }}
-                      contentStyle={{ paddingVertical: 5 }}
-                      labelStyle={{ fontSize: isMobile ? 12 : 14 }}
                       onPress={async () => {
                         const r = await DocumentPicker.getDocumentAsync({
                           type: "image/*",
@@ -448,9 +510,7 @@ export default function CertificateGeneratorDialog(props: any) {
                         if (!r.canceled) setSignatureUri(r.assets[0].uri);
                       }}
                     >
-                      {signatureUri
-                        ? t("sig_ok") || "Signature OK"
-                        : t("signature_im") || "Signature"}
+                      {t("signature_im")}
                     </Button>
                   </View>
                 </ScrollView>

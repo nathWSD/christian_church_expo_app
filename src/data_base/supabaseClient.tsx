@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createClient } from "@supabase/supabase-js";
 import { makeRedirectUri } from "expo-auth-session";
 import Constants from "expo-constants";
+import * as Crypto from "expo-crypto";
 import * as FileSystem from "expo-file-system/legacy";
 import * as WebBrowser from "expo-web-browser";
 import { Platform } from "react-native";
@@ -597,7 +598,7 @@ export const db = {
     }
 
     // If it's a brand new course, generate a new random folder ID
-    return `folder_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+    return Crypto.randomUUID();
   },
 
   // 2. Updates the expiry date for a specific, individual file
@@ -635,7 +636,7 @@ export const db = {
     const { data } = await supabase
       .from("courses")
       .select(
-        "course_id,course_name,title,file_type,file_url,expires_at,visible_from,highlight_color,course_order",
+        "course_id,course_name,title,file_type,file_url,expires_at,visible_from,highlight_color,course_order,folder_id,admin_user_id",
       )
       .eq("domain", domain)
       .order("course_order", { ascending: true })
@@ -655,9 +656,82 @@ export const db = {
         expires_at: row.expires_at,
         visible_from: row.visible_from,
         highlight_color: row.highlight_color,
+        folder_id: row.folder_id,
+        admin_user_id: row.admin_user_id,
       });
     });
     return formatted; // JS naturally preserves string key insertion order!
+  },
+
+  deleteWholeCourse: async (
+    domain: string,
+    courseName: string,
+    folderId: string,
+  ) => {
+    try {
+      // 1. Get all files in this specific domain/folder to delete from R2
+      const { data: courseFiles } = await supabase
+        .from("courses")
+        .select("file_url")
+        .eq("folder_id", folderId)
+        .eq("domain", domain); // Security check
+
+      if (courseFiles) {
+        for (const file of courseFiles) {
+          if (file.file_url) await R2.delete(file.file_url);
+        }
+      }
+
+      // 2. Get all exercises linked to this folder to clean up their sub-data
+      const { data: exercises } = await supabase
+        .from("exercises")
+        .select("id, solution_content")
+        .eq("course_folder_id", folderId)
+        .eq("domain", domain); // Security check
+
+      if (exercises) {
+        for (const ex of exercises) {
+          // Delete Student Submissions from R2
+          const { data: subs } = await supabase
+            .from("submissions")
+            .select("file_url")
+            .eq("exercise_id", ex.id);
+
+          if (subs) {
+            for (const s of subs) if (s.file_url) await R2.delete(s.file_url);
+          }
+
+          // Delete Teacher Solutions from R2
+          if (ex.solution_content) {
+            try {
+              const solItems = JSON.parse(ex.solution_content);
+              for (const item of solItems)
+                if (item.path) await R2.delete(item.path);
+            } catch (e) {}
+          }
+        }
+      }
+
+      // 3. Delete from Database
+      // First, delete exercises (and their submissions)
+      await supabase
+        .from("exercises")
+        .delete()
+        .eq("course_folder_id", folderId)
+        .eq("domain", domain);
+
+      // Finally, delete the course files
+      const { error } = await supabase
+        .from("courses")
+        .delete()
+        .eq("folder_id", folderId)
+        .eq("domain", domain);
+
+      return !error;
+    } catch (e) {
+      //console.error("Failed to delete whole course:", e);
+      return false;
+    }
   },
 
   updateAllCourseOrders: async (
@@ -787,11 +861,11 @@ export const db = {
     return data;
   },
 
-  getExercises: async (courseName: string, domain: string) => {
+  getExercises: async (courseFolderId: string, domain: string) => {
     const { data } = await supabase
       .from("exercises")
       .select("*")
-      .eq("course_name", courseName)
+      .eq("course_folder_id", courseFolderId)
       .eq("domain", domain)
       .order("exercise_order", { ascending: true })
       .order("deadline", { ascending: true });
@@ -829,6 +903,8 @@ export const db = {
     deadline: Date,
     domain: string,
     maxScore: number,
+    courseFolderId: string,
+    adminUserId: string,
   ) => {
     const { data, error } = await supabase
       .from("exercises")
@@ -839,6 +915,8 @@ export const db = {
         deadline: deadline.toISOString(),
         domain,
         max_score: maxScore,
+        course_folder_id: courseFolderId,
+        admin_user_id: adminUserId,
       })
       .select()
       .single();
@@ -1235,7 +1313,7 @@ export const db = {
       .from("profiles")
       .select("*")
       .neq("role", "admin")
-      .ilike("username", `${query}%`)
+      .ilike("full_name", `${query}%`)
       .order("username", { ascending: true });
     return data || [];
   },
@@ -1408,18 +1486,18 @@ export const db = {
       // FIRE AND FORGET: Trigger the Edge function
       // It handles the long-running task on Supabase servers
       // NOTE: comment out for development
-      //supabase.functions
-      //  .invoke("transfer-recording", {
-      //    body: {
-      //      meetingId: meeting.id,
-      //      domain: meeting.domain,
-      //      callId: meeting.call_id,
-      //      callType: meeting.type,
-      //      title: meeting.title,
-      //      userId: userId,
-      //    },
-      //  })
-      //  .catch();
+      supabase.functions
+        .invoke("transfer-recording", {
+          body: {
+            meetingId: meeting.id,
+            domain: meeting.domain,
+            callId: meeting.call_id,
+            callType: meeting.type,
+            title: meeting.title,
+            userId: userId,
+          },
+        })
+        .catch();
       return true;
     } catch (e) {
       return false;
@@ -1452,6 +1530,18 @@ export const db = {
       return false;
     }
   },
+  //=======================
+  // private message access
+  //=======================
+  getAllAppUsers: async () => {
+    // Fetch ALL active profiles so users can message anyone including admins
+    const { data } = await supabase
+      .from("profiles")
+      .select("*")
+      .order("username", { ascending: true });
+    return data || [];
+  },
+
   // ==========================
   // NOTIFICATIONS
   // ==========================

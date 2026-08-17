@@ -1,5 +1,5 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import React, { useEffect, useState } from "react";
 import {
   FlatList,
@@ -76,15 +76,6 @@ export default function MeetingSchedulerScreen() {
   // Time state
   const [now, setNow] = useState(new Date());
 
-  useFocusEffect(
-    React.useCallback(() => {
-      if (user && selectedDomain) {
-        // Fire and forget: update the last seen timestamp in the database
-        db.markDomainAsRead(user.user_id, selectedDomain).catch(() => {});
-      }
-    }, [user, selectedDomain]),
-  );
-
   // Detail & Form State
   const [detailMeeting, setDetailMeeting] = useState<any | null>(null);
   const [createVisible, setCreateVisible] = useState(false);
@@ -118,6 +109,16 @@ export default function MeetingSchedulerScreen() {
   const [loadingResource, setLoadingResource] = useState(false);
   const [isSyncingRecording, setIsSyncingRecording] = useState(false);
 
+  // --- NEW: NOTIFICATION TRACKING FIX ---
+  const [domainLastSeen, setDomainLastSeen] = useState<Record<string, string>>(
+    {},
+  );
+  const [viewedMeetings, setViewedMeetings] = useState<Set<string>>(new Set());
+
+  const markMeetingViewed = (id: string) => {
+    setViewedMeetings((prev) => new Set(prev).add(id));
+  };
+
   // --- OPEN FORM TO EDIT EXISTING MEETING ---
   const openEdit = (m: any) => {
     setEditingId(m.id);
@@ -131,6 +132,54 @@ export default function MeetingSchedulerScreen() {
     setCreateVisible(true);
     setDetailMeeting(null);
   };
+
+  // ✅ Fetch specific project meetings Last Seen
+  useEffect(() => {
+    if (!user || !selectedDomain) return;
+    let isMounted = true;
+
+    // We add a prefix so it doesn't delete your chat notifications!
+    const meetingDomainKey = `meetings_${selectedDomain}`;
+
+    const fetchAndMark = async () => {
+      let currentLastSeen = domainLastSeen[selectedDomain];
+
+      // 1. Fetch the exact last seen for THIS specific project's meetings before we overwrite it
+      if (!currentLastSeen) {
+        try {
+          const { data } = await supabase
+            .from("user_last_seen")
+            .select("last_seen_at")
+            .eq("user_id", user.user_id)
+            .eq("domain_slug", meetingDomainKey)
+            .single();
+
+          currentLastSeen = data?.last_seen_at || "1970-01-01T00:00:00.000Z";
+        } catch (e) {
+          currentLastSeen = "1970-01-01T00:00:00.000Z";
+        }
+
+        if (isMounted) {
+          setDomainLastSeen((prev) => ({
+            ...prev,
+            [selectedDomain]: currentLastSeen,
+          }));
+        }
+      }
+
+      // 2. Mark ONLY this specific project's meetings as read
+      db.markDomainAsRead(user.user_id, meetingDomainKey).catch(() => {});
+
+      if (isMounted) loadCounts();
+    };
+
+    const timeoutId = setTimeout(fetchAndMark, 600);
+
+    return () => {
+      isMounted = false;
+      clearTimeout(timeoutId);
+    };
+  }, [user, selectedDomain]);
 
   // --- TIMER ---
   useEffect(() => {
@@ -171,17 +220,18 @@ export default function MeetingSchedulerScreen() {
     if (!selectedDomain || !user) return;
     loadMeetings();
 
+    // Use dynamic name to prevent ghost channels crashing the network queue
+    const channelName = `meetings_changes_${selectedDomain}`;
     const channel = supabase
-      .channel("public:meetings")
+      .channel(channelName)
       .on(
         "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "meetings",
-          //filter: `domain=eq.${selectedDomain}`,
-        },
+        { event: "*", schema: "public", table: "meetings" },
         () => {
+          // Instantly mark THIS project's meetings as read if we are looking at them
+          db.markDomainAsRead(user.user_id, `meetings_${selectedDomain}`).catch(
+            () => {},
+          );
           loadMeetings();
           loadCounts();
         },
@@ -444,7 +494,9 @@ export default function MeetingSchedulerScreen() {
           start_time: date.toISOString(),
           duration: durationInt,
         });
-        //TODO donot send broadcast to all only to those in that domain and same for chat panel
+        // ⏳ FIX ISSUE 1: Wait 500ms for DB replica to sync before Edge Function calculates badge
+        await new Promise((resolve) => setTimeout(resolve, 500));
+
         db.sendBroadcast(
           domainToUse,
           user.user_id,
@@ -466,6 +518,9 @@ export default function MeetingSchedulerScreen() {
           durationInt,
           callId,
         );
+        // ⏳ FIX ISSUE 1: Wait 500ms for DB replica to sync
+        await new Promise((resolve) => setTimeout(resolve, 500));
+
         db.sendBroadcast(
           domainToUse,
           user.user_id,
@@ -547,7 +602,6 @@ export default function MeetingSchedulerScreen() {
                 onPress: () => updateStatus(id, "scheduled", meetingTitle),
               },
               {
-                // Just pure white text, no ugly white boxes!
                 text: (
                   <Text
                     style={{ color: "white", fontWeight: "bold", fontSize: 16 }}
@@ -575,6 +629,46 @@ export default function MeetingSchedulerScreen() {
     } catch (e) {
       //console.error("Status update failed:", e);
     }
+  };
+
+  // --- HELPERS FOR BADGES ---
+  const renderMeetingItem = (item: any) => {
+    const referenceTime = domainLastSeen[selectedDomain];
+
+    // STOP THE FLASH: Don't show badges until we know the DB timestamp
+    if (!referenceTime) {
+      return (
+        <MeetingCard
+          item={item}
+          onPress={(m: any) => {
+            markMeetingViewed(m.id);
+            setDetailMeeting(m);
+          }}
+          t={t}
+          isNew={false}
+        />
+      );
+    }
+
+    const itemTime = item.updated_at || item.created_at;
+
+    const isNew =
+      itemTime &&
+      new Date(itemTime) > new Date(referenceTime) &&
+      item.created_by !== user?.user_id &&
+      !viewedMeetings.has(item.id);
+
+    return (
+      <MeetingCard
+        item={item}
+        onPress={(m: any) => {
+          markMeetingViewed(m.id); // Removes "New" badge instantly upon clicking
+          setDetailMeeting(m);
+        }}
+        t={t}
+        isNew={isNew}
+      />
+    );
   };
 
   // --- RENDER ---
@@ -631,9 +725,7 @@ export default function MeetingSchedulerScreen() {
                 <Divider style={{ marginBottom: 10 }} />
                 <FlatList
                   data={todo}
-                  renderItem={({ item }) => (
-                    <MeetingCard item={item} onPress={setDetailMeeting} t={t} />
-                  )}
+                  renderItem={({ item }) => renderMeetingItem(item)}
                   ListEmptyComponent={
                     <Text
                       style={{
@@ -675,9 +767,7 @@ export default function MeetingSchedulerScreen() {
                 />
                 <FlatList
                   data={inProgress}
-                  renderItem={({ item }) => (
-                    <MeetingCard item={item} onPress={setDetailMeeting} t={t} />
-                  )}
+                  renderItem={({ item }) => renderMeetingItem(item)}
                   ListEmptyComponent={
                     <Text
                       style={{
@@ -715,9 +805,7 @@ export default function MeetingSchedulerScreen() {
                 <Divider style={{ marginBottom: 10 }} />
                 <FlatList
                   data={done}
-                  renderItem={({ item }) => (
-                    <MeetingCard item={item} onPress={setDetailMeeting} t={t} />
-                  )}
+                  renderItem={({ item }) => renderMeetingItem(item)}
                   ListEmptyComponent={
                     <Text
                       style={{
@@ -756,11 +844,7 @@ export default function MeetingSchedulerScreen() {
                   ) : (
                     inProgress.map((m) => (
                       <View key={m.id} style={{ paddingHorizontal: 10 }}>
-                        <MeetingCard
-                          item={m}
-                          onPress={setDetailMeeting}
-                          t={t}
-                        />
+                        {renderMeetingItem(m)}
                       </View>
                     ))
                   )}
@@ -774,7 +858,7 @@ export default function MeetingSchedulerScreen() {
                 >
                   {todo.map((m) => (
                     <View key={m.id} style={{ paddingHorizontal: 10 }}>
-                      <MeetingCard item={m} onPress={setDetailMeeting} t={t} />
+                      {renderMeetingItem(m)}
                     </View>
                   ))}
                 </List.Accordion>
@@ -788,7 +872,7 @@ export default function MeetingSchedulerScreen() {
                 >
                   {done.map((m) => (
                     <View key={m.id} style={{ paddingHorizontal: 10 }}>
-                      <MeetingCard item={m} onPress={setDetailMeeting} t={t} />
+                      {renderMeetingItem(m)}
                     </View>
                   ))}
                 </List.Accordion>

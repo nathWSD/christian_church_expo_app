@@ -3,9 +3,9 @@ import "dotenv/config";
 export default {
   expo: {
     // create web deployment dist folder npx expo export --platform web
-    name: "Christian Church", // for deploment testing --> eas build --platform android --profile preview // and web preview // npx expo export --platform web
+    name: "Christian Church", // for deploment testing independent apk no server --> eas build --platform android --profile preview // and web preview // npx expo export --platform web
     slug: "church_app_expo", // Make sure this matches your app.json slug --church_app_expo development --> eas build --platform android --profile development
-    version: "1.0.0",
+    version: "6.0.0", // change versions every build to make sure users get the update message and update the app
     orientation: "portrait",
 
     // 1. GLOBAL ICON
@@ -17,6 +17,7 @@ export default {
     notification: {
       icon: "./assets/images/notification-icon.png", // The silhouette version
       color: "#FF4500", // This will be the color of the continents in the "expanded" notification view
+      vapidPublicKey: process.env.EXPO_PUBLIC_VAPID_KEY,
     },
 
     ios: {
@@ -59,6 +60,9 @@ export default {
       bundler: "metro",
       output: "export", //"export"
       favicon: "./assets/images/icon-web.png",
+      serviceWorker: {
+        src: "service-worker.js",
+      },
       fonts: [
         "./assets/fonts/MaterialCommunityIcons.ttf",
         "./assets/fonts/MaterialIcons.ttf",
@@ -73,7 +77,7 @@ export default {
         {
           icon: "./assets/images/notification-icon.png",
           color: "#FF4500",
-          sounds: ["./assets/sounds/notification.wav"],
+          //sounds: ["./assets/sounds/notification.wav"], if you want to add a custom sound, the file path must be corrected here a sound for notifcations
         },
       ],
       ["expo-document-picker", { icloudContainerEnvironment: "Production" }],

@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { Keyboard, Platform, StyleSheet, View } from "react-native";
+import {
+  Keyboard,
+  Platform,
+  StyleSheet,
+  View
+} from "react-native";
 import { IconButton, Surface, Text, TextInput } from "react-native-paper";
 
 export default function ChatInputBar({

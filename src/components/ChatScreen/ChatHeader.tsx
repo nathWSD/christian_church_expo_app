@@ -11,11 +11,14 @@ export default function ChatHeader({
   onParticipants,
   onMeeting,
   onAudience,
+  isPrivateChat,
 }: any) {
   const theme = useTheme();
+
   return (
     <Appbar.Header style={{ backgroundColor: theme.colors.surface }}>
       <Appbar.BackAction onPress={onBack} />
+
       <TouchableOpacity
         style={{ flex: 1, justifyContent: "center", paddingHorizontal: 10 }}
         onPress={onParticipants}
@@ -32,18 +35,26 @@ export default function ChatHeader({
             />
           </View>
           <Text variant="bodySmall" style={{ opacity: 0.7 }} numberOfLines={1}>
-            {targets.length === 2
-              ? t("chat_screen_everyone")
-              : t("chat_screen_only_admins")}
+            {/* Show "Private Message" for DMs, otherwise show Group Settings */}
+            {isPrivateChat
+              ? t("private_message") || "Message privé"
+              : targets.length === 2
+                ? t("chat_screen_everyone")
+                : t("chat_screen_only_admins")}
           </Text>
         </View>
       </TouchableOpacity>
+
       {Platform.OS !== "web" && (
         <Appbar.Action icon="video" onPress={onMeeting} />
       )}
-      <Tooltip title={t("chat_visibility_settings")}>
-        <Appbar.Action icon="account-group" onPress={onAudience} />
-      </Tooltip>
+
+      {/* HIDE Audience Settings Button completely if it's a Private Chat */}
+      {!isPrivateChat && (
+        <Tooltip title={t("chat_visibility_settings")}>
+          <Appbar.Action icon="account-group" onPress={onAudience} />
+        </Tooltip>
+      )}
     </Appbar.Header>
   );
 }

@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { writeAll } from "https://deno.land/std@0.168.0/streams/conversion.ts";
 import { SmtpClient } from "https://deno.land/x/smtp/mod.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import webpush from "https://esm.sh/web-push@3.6.6";
 
 if (typeof Deno.writeAll !== "function") {
   (Deno as any).writeAll = writeAll;
@@ -16,6 +17,13 @@ const WEB_BASE_URL = "https://christian-church.netlify.app";
 const APP_SCHEME = "christianchurch://"; 
 const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY');
 const LOGO_URL = "https://jeovmbwirpuwlahakuty.supabase.co/storage/v1/object/public/christian_church_org_material/logos/icon_.png";
+
+webpush.setVapidDetails(
+  'mailto:admin@christian-church.com',
+  Deno.env.get("VAPID_PUBLIC_KEY")!,
+  Deno.env.get("VAPID_PRIVATE_KEY")!
+);
+
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
@@ -69,34 +77,75 @@ serve(async (req) => {
     const webLink = `${WEB_BASE_URL}/${path}`;
     const appLink = `${APP_SCHEME}${path}`;
 
-    const pushMessages = [];
+    const expoPushMessages = []; // For Mobile
+    const webPushTasks = [];    // For Browser
     const emailMessages = [];
 
+
     for (const user of users) {
-      const userDomains = user.domains || [];
-      const hasDomain = Array.isArray(userDomains) 
-        ? userDomains.includes(domain) 
-        : (typeof userDomains === 'string' && userDomains.includes(domain));
-        
-      // THE FIX: Block the notification ONLY IF they don't have the domain AND they are not an admin.
-      // This means Admins automatically bypass this check and receive everything.
-      if (!hasDomain && user.role !== 'admin') continue; 
+      // --- ✨ THE FIX: Handle Private Messages (dm_) vs Normal Projects ---
+      if (domain.startsWith('dm_')) {
+        // If it's a private chat, only the 2 people in the domain string are allowed.
+        if (!domain.includes(user.user_id)) continue; 
+      } else {
+        // Standard Project logic
+        const userDomains = user.domains || [];
+        const hasDomain = Array.isArray(userDomains) 
+          ? userDomains.includes(domain) 
+          : (typeof userDomains === 'string' && userDomains.includes(domain));
+          
+        // Block if they don't have the domain AND are not admin
+        if (!hasDomain && user.role !== 'admin') continue; 
+      } 
 
       // --- NEW: Filter by Access Control ---
       if (type === 'chat' && !allowedRoles.includes(user.role)) continue;
       if (target_user_ids && target_user_ids.length > 0 && !target_user_ids.includes(user.user_id)) continue; // Must be in target list if provided
       if (excluded_user_ids && excluded_user_ids.length > 0 && excluded_user_ids.includes(user.user_id)) continue; // Must NOT be in excluded list
 
-      if (user.push_token) {
-        pushMessages.push({
-          to: user.push_token,
-          title: templates[type]?.subject || "Church Update",
-          body: title_info,
-          image: LOGO_URL,
-          data: { url: appLink, domain, targetType: type, targetId: target_id }, 
-        });
-      }
+      const token = user.push_token;
 
+      if (token) {
+        // --- 📱 MOBILE (EXPO) PIPELINE ---
+        if (token.startsWith("ExponentPushToken")) {
+          let totalUnread = 1;
+          try {
+            const { data: countsData, error: countsError } = await supabaseClient.rpc('get_unread_counts', { p_user_id: user.user_id });
+            if (!countsError && countsData) {
+              totalUnread = countsData.reduce((acc, curr) => acc + (curr.unread_count || 0), 0);
+            }
+          } catch (err) { console.error("Error fetching badge count:", err); }
+
+          expoPushMessages.push({
+            to: token,
+            title: templates[type]?.subject || "Church Update",
+            body: title_info,
+            badge: totalUnread,
+            sound: "default",
+            channelId: "default",
+            image: LOGO_URL,
+            data: { url: appLink, domain, targetType: type, targetId: target_id }, 
+          });
+        } 
+ // --- 🌐 WEB (NATIVE BROWSER) PIPELINE ---
+        else if (token.startsWith("{")) {
+          try {
+            const subscription = JSON.parse(token);
+            const webPushPromise = webpush.sendNotification(
+              subscription,
+              JSON.stringify({
+                title: templates[type]?.subject || "Church Update",
+                body: title_info,
+                icon: LOGO_URL,
+                data: { url: webLink, domain, targetId: target_id }, // Matches your service-worker expectations
+              })
+            ).catch(e => console.error(`Web Push failed for user ${user.user_id}:`, e.message));
+            
+            webPushTasks.push(webPushPromise);
+          } catch (e) { console.error("Invalid Web Token JSON", e); }
+        }
+      }
+      
       if (user.email && type !== 'chat') {
         const tpl = templates[type];
         const htmlBody = `
@@ -122,10 +171,18 @@ serve(async (req) => {
       }
     }
 
-    if (pushMessages.length > 0) {
+    // --- EXECUTION ---
+    // 1. Mobile
+    if (expoPushMessages.length > 0) {
       await fetch('https://exp.host/--/api/v2/push/send', { 
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pushMessages) 
+        method: 'POST', 
+        headers: { 'Content-Type': 'application/json' }, 
+        body: JSON.stringify(expoPushMessages) 
       });
+    }
+        // 2. Web
+    if (webPushTasks.length > 0) {
+      await Promise.all(webPushTasks);
     }
 
     // 2. Send Emails (Existing logic, untouched)
@@ -162,7 +219,7 @@ serve(async (req) => {
       }
     }
 
-    return new Response(JSON.stringify({ success: true, recipients: pushMessages.length }), { headers: corsHeaders });
+    return new Response(JSON.stringify({ success: true, recipients: expoPushMessages.length + webPushTasks.length }), { headers: corsHeaders });
   } catch (error) {
     console.error("Global Error in Edge Function:", error.message);
     return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: corsHeaders });
